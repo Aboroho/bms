@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-npm test            # vitest run — 107 tests, 15 files, no database
+npm test            # vitest run — 109 tests, 15 files, no database
 npm run typecheck   # tsc --noEmit
 npm run verify:all  # schema SQL + typecheck + tests
 npm run test:watch  # during development
@@ -32,7 +32,7 @@ make its point, it belongs in the integration tier (§4) which is not yet built.
 | `tests/unit/opening-balances.test.ts` | 5 | opening-boundary equity is derived exactly at paisa precision; a self-balancing set is refused, an insolvent opening debits the owner |
 | `tests/unit/backorder-queue.test.ts` | 7 | the allocation queue serves `ON_HOLD` **and** backordered `CONFIRMED` orders in true age order; tie-break is deterministic; dispatched/reserved orders excluded |
 | `tests/unit/csv-export.test.ts` | 12 | CSV escaping, CRLF, UTF-8 BOM, decimal precision preserved, and formula-injection neutralisation (`=`, `+`, `-`, `@`) without mangling genuine negative amounts |
-| `tests/unit/owner-movements.test.ts` | 6 | an investment credits capital, a withdrawal debits drawings, neither touches a 5xxx expense account, and both balance to the paisa |
+| `tests/unit/owner-movements.test.ts` | 8 | runs the **real** `postOwnerMovement`: an investment is `Dr cash / Cr 3010`, a withdrawal is `Dr 3020 / Cr cash`, neither touches a 5xxx account, and both balance to the paisa |
 | `tests/unit/payroll.test.ts` | 9 | runs the **real** `postPayroll` with the journal mocked: accrual is `Dr 5230 / Cr 2100`, payment is `Dr 2100 / Cr 1010` — it caught the original implementation double-debiting salaries on payment |
 | `tests/unit/error-mapping.test.ts` | 7 | user-facing messages survive; database-down becomes "nothing was saved" not an opaque crash; raw SQL/constraint text and PII never reach the client |
 
