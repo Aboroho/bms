@@ -19,6 +19,9 @@ import {
   UserCog,
   BadgeDollarSign,
   CalendarClock,
+  Layers,
+  BookOpenCheck,
+  SlidersHorizontal,
   type LucideIcon,
 } from 'lucide-react';
 import type { PermissionCode } from '@/lib/permissions/catalogue';
@@ -69,6 +72,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: 'Products', href: '/products', icon: Package, permission: 'products.view', mobile: true },
       { label: 'Inventory', href: '/inventory', icon: Boxes, permission: 'inventory.view' },
+      { label: 'Adjustments', href: '/inventory/adjustments', icon: SlidersHorizontal, permission: 'inventory.adjust' },
       { label: 'Transfers', href: '/inventory/transfers', icon: ArrowLeftRight, permission: 'inventory.transfer' },
       { label: 'Stock Counts', href: '/inventory/counts', icon: ClipboardList, permission: 'inventory.count' },
       { label: 'Production', href: '/inventory/production', icon: Factory, permission: 'production.manage' },
@@ -85,6 +89,8 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'Finance',
     items: [
       { label: 'Accounting', href: '/accounting', icon: BookOpen, permission: 'accounting.view' },
+      { label: 'Chart of Accounts', href: '/accounting/accounts', icon: Layers, permission: 'accounting.view' },
+      { label: 'Journals', href: '/accounting/journals', icon: BookOpenCheck, permission: 'accounting.view' },
       { label: 'Expenses', href: '/expenses', icon: BadgeDollarSign, permission: 'expenses.view' },
       { label: 'Periods', href: '/accounting/periods', icon: CalendarClock, permission: 'accounting.periods' },
     ],
