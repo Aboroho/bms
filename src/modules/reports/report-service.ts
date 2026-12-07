@@ -202,34 +202,46 @@ export async function balanceSheet(range: ReportRange) {
 // Operational reports
 // ---------------------------------------------------------------------------------
 
-export async function salesReport(range: ReportRange & { groupBy?: 'day' | 'store' | 'channel' }) {
-  const { from, to, storeId } = normalise(range);
-  const groupBy = range.groupBy ?? 'day';
+const SALES_ORDER_SELECT = {
+  id: true,
+  orderNumber: true,
+  storeId: true,
+  orderType: true,
+  paymentStatus: true,
+  grandTotal: true,
+  recognisedSales: true,
+  cogsTotal: true,
+  deliveryCharge: true,
+  refundedTotal: true,
+  deliveredAt: true,
+  salesChannelId: true,
+  customerName: true,
+  store: { select: { name: true } },
+  salesChannel: { select: { name: true } },
+} as const;
 
-  const orders = await prisma.order.findMany({
+/**
+ * The order set behind both the sales report and its CSV export. Shared on purpose: an export
+ * that selects slightly different rows than the screen it was downloaded from is a silent
+ * discrepancy an auditor will find months later.
+ */
+export function salesReportOrders(range: ReportRange) {
+  const { from, to, storeId } = normalise(range);
+  return prisma.order.findMany({
     where: {
       status: { in: ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNED'] },
       deliveredAt: { gte: from, lte: to },
       ...(storeId ? { storeId } : {}),
     },
-    select: {
-      id: true,
-      orderNumber: true,
-      storeId: true,
-      orderType: true,
-      paymentStatus: true,
-      grandTotal: true,
-      recognisedSales: true,
-      cogsTotal: true,
-      deliveryCharge: true,
-      refundedTotal: true,
-      deliveredAt: true,
-      salesChannelId: true,
-      store: { select: { name: true } },
-      salesChannel: { select: { name: true } },
-    },
+    select: SALES_ORDER_SELECT,
     orderBy: { deliveredAt: 'desc' },
   });
+}
+
+export async function salesReport(range: ReportRange & { groupBy?: 'day' | 'store' | 'channel' }) {
+  const { from, to, storeId } = normalise(range);
+  const groupBy = range.groupBy ?? 'day';
+  const orders = await salesReportOrders({ from, to, storeId });
 
   const buckets = new Map<string, { key: string; label: string; orders: number; revenue: Prisma.Decimal; cogs: Prisma.Decimal; delivery: Prisma.Decimal; refunds: Prisma.Decimal }>();
   for (const order of orders) {

@@ -46,16 +46,27 @@ export function ReportPageHeader({
   description,
   breadcrumbs,
   range,
+  exportHref,
+  canExport,
 }: {
   title: string;
   description: string;
   breadcrumbs: Array<{ label: string; href?: string }>;
   range: { from: string; to: string; storeId: string | null; stores: Array<{ id: string; code: string; name: string }> };
+  exportHref?: string;
+  canExport?: boolean;
 }) {
   return (
     <>
       <PageHeader title={title} description={description} breadcrumbs={breadcrumbs} />
-      <ReportRange from={range.from} to={range.to} storeId={range.storeId ?? ''} stores={range.stores} />
+      <ReportRange
+        from={range.from}
+        to={range.to}
+        storeId={range.storeId ?? ''}
+        stores={range.stores}
+        exportHref={exportHref}
+        canExport={canExport}
+      />
     </>
   );
 }

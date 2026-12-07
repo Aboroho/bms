@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
-import { Loader2 } from 'lucide-react';
+import { Download, Loader2 } from 'lucide-react';
 
 /** Date range + store filter for every report. State lives in the URL so reports are shareable. */
 export function ReportRange({
@@ -15,12 +15,17 @@ export function ReportRange({
   storeId,
   stores,
   extra,
+  exportHref,
+  canExport,
 }: {
   from: string;
   to: string;
   storeId: string;
   stores: Array<{ id: string; code: string; name: string }>;
   extra?: Record<string, string>;
+  /** CSV endpoint for this report. Omit when no exporter exists rather than offering a dead button. */
+  exportHref?: string;
+  canExport?: boolean;
 }) {
   const router = useRouter();
   const params = useSearchParams();
@@ -82,6 +87,16 @@ export function ReportRange({
           Last month
         </Button>
         {pending ? <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> : null}
+        {exportHref && canExport ? (
+          <Button asChild variant="outline" size="sm" className="h-8 text-2xs">
+            <a
+              href={`${exportHref}?from=${from}&to=${to}${storeId ? `&storeId=${storeId}` : ''}`}
+              download
+            >
+              <Download className="size-3.5" /> CSV
+            </a>
+          </Button>
+        ) : null}
       </div>
       {extra ? <span className="hidden">{Object.keys(extra).join()}</span> : null}
     </div>

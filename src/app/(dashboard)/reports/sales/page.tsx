@@ -3,6 +3,7 @@ import { Money } from '@/components/shared/money';
 import { Card, CardContent } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ReportPageHeader, prepareReport } from '@/components/reports/report-shell';
+import { hasPermission } from '@/lib/auth/context';
 import { EmptyState } from '@/components/ui/empty-state';
 import { formatDate } from '@/lib/formatting/date';
 import { salesReport } from '@/modules/reports/report-service';
@@ -29,6 +30,8 @@ export default async function SalesReportPage({
         description="Recognised at delivery. A returned parcel is excluded until it is re-inspected and sold again."
         breadcrumbs={[{ label: 'Reports', href: '/reports' }, { label: 'Sales' }]}
         range={{ from: range.fromValue, to: range.toValue, storeId: range.storeId, stores: range.stores }}
+        exportHref="/api/export/sales"
+        canExport={hasPermission(range.session, 'reports.export')}
       />
 
       <div className="grid gap-3 sm:grid-cols-5">

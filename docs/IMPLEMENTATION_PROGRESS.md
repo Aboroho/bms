@@ -181,15 +181,15 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 ## 8. Build health
 
 - `npx tsc --noEmit` → **0 errors**
-- `npx next build` → **succeeds**; 67 routes emit (58 pages + 9 API handlers). The
+- `npx next build` → **succeeds**; 68 routes emit (58 pages + 10 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **78 tests, 11 files, all green** (pure logic only — no database).
+- `npm test` → **88 tests, 12 files, all green** (pure logic only — no database).
 - ESLint (`npm run lint`, flat config) → **0 problems**, including the client-boundary rules.
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 76,529 bytes).
 
-Counts at the time of writing: 58 dashboard pages, 9 API route handlers, 13 server-action
+Counts at the time of writing: 58 dashboard pages, 10 API route handlers, 13 server-action
 files, 9 domain modules, 74 Prisma models.
 
 ## 9. Pending work (ordered)
@@ -198,9 +198,10 @@ files, 9 domain modules, 74 Prisma models.
    and built; nothing has executed against a database (stub engines). The first deploy must
    run `prisma migrate deploy`, `npm run db:seed`, then walk one order → delivery → COD
    settlement → return → refund.
-2. **Broader automated tests.** 78 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 88 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
-   settings declaration + wiring, opening-balance arithmetic, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
+   settings declaration + wiring, opening-balance arithmetic, CSV export escaping and formula
+   injection, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
    database — reservations on confirm, hold backfill, settlement idempotency, period lock,
    transfer shortfall posting, production value conservation.
 3. ~~Docs~~ **Done**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,
@@ -216,7 +217,14 @@ files, 9 domain modules, 74 Prisma models.
 5. Payroll / employees / cash sessions / owner movements — schema and posting helpers exist,
    no UI.
 6. Exchanges UI (service `createExchange` exists; returns UI covers refunds, not swaps).
-7. Report exports (CSV/PDF) — `reports.export` permission exists, no exporter yet.
+7. Report exports — **CSV done for sales**; the export plumbing is shared, so each remaining
+   report is a route plus a column mapping. Format:
+   - `GET /api/export/sales` (`reports.export`): order-level rows, 20,000-row cap, every
+     download audited (`report.export.sales`), UTF-8 BOM for Excel, CRLF line endings, formula
+     injection neutralised (`src/lib/export/csv.ts`, `tests/unit/csv-export.test.ts`).
+   - Not yet written: inventory, COGS/financials, payables, COD settlement and ledger exports;
+     no PDF output at all (a PDF would need a headless browser, which shared hosting cannot run —
+     CSV plus the browser's print-to-PDF is the honest answer on this platform).
 8. ~~Settings wiring~~ **Done** — every policy setting is read by the module that enforces it,
    and `tests/unit/settings-wiring.test.ts` fails the build if a declared key loses its reader:
 
