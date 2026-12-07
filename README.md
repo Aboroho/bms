@@ -126,7 +126,7 @@ Every route in the sidebar exists and is functional:
 | Administration | stores, users, roles & permissions, audit trail, background jobs, settings, notifications, account |
 
 Numbers, not adjectives: **58 pages, 10 API handlers, 13 server-action files, 74 models,
-88 passing unit tests, `tsc` clean, `next build` clean.**
+94 passing unit tests, `tsc` clean, `next build` clean.**
 
 Deliberately **not** built yet (see `docs/IMPLEMENTATION_PROGRESS.md` §9): payroll UI, cash
 sessions, owner movements, exchange swaps, CSV/PDF exports, opening-balance entry screen. The
@@ -162,7 +162,7 @@ If you change this system, keep these true:
 ## Testing
 
 ```bash
-npm test            # vitest, 88 tests, no database required
+npm test            # vitest, 94 tests, no database required
 npm run typecheck   # tsc --noEmit
 npm run verify:all  # schema SQL + typecheck + tests
 ```

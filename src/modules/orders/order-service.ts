@@ -399,22 +399,46 @@ export async function confirmOrder(session: ActiveSession, orderId: string): Pro
 }
 
 /**
- * Allocate newly available stock to on-hold orders, oldest first.
+ * Orders waiting for stock.
  *
- * Ordering is deterministic: createdAt ASC, then id ASC — exactly as required so that a
- * refresh of the allocation job produces identical results.
+ * Two shapes of waiting exist and both must be served, in one queue:
+ *  - `ON_HOLD` — the shop refused to accept the shortfall at confirmation.
+ *  - `CONFIRMED` with unreserved units — a backorder accepted under
+ *    `selling.allow_negative_stock`. Without this arm a backordered order would stay
+ *    permanently unallocated and could never be dispatched.
+ *
+ * Ordering is deterministic: createdAt ASC, then id ASC — a refresh of the job produces the
+ * same sequence every time.
  */
 export async function allocateHeldOrders(params: { storeId?: string; variantId?: string; limit?: number } = {}) {
-  const heldOrders = await prisma.order.findMany({
-    where: {
-      status: 'ON_HOLD',
-      ...(params.storeId ? { storeId: params.storeId } : {}),
-      ...(params.variantId ? { items: { some: { variantId: params.variantId } } } : {}),
-    },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    take: params.limit ?? 50,
-    include: { items: true },
-  });
+  const scope = {
+    ...(params.storeId ? { storeId: params.storeId } : {}),
+    ...(params.variantId ? { items: { some: { variantId: params.variantId } } } : {}),
+  };
+
+  const [onHold, backordered] = await Promise.all([
+    prisma.order.findMany({
+      where: { status: 'ON_HOLD', ...scope },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: params.limit ?? 50,
+      include: { items: true },
+    }),
+    prisma.order.findMany({
+      where: {
+        status: 'CONFIRMED',
+        inventoryStatus: { in: ['PARTIALLY_RESERVED', 'NOT_ALLOCATED'] },
+        ...scope,
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: params.limit ?? 50,
+      include: { items: true },
+    }),
+  ]);
+
+  // Merge so allocation follows true age, not two separate queues.
+  const heldOrders = [...onHold, ...backordered]
+    .sort((a, b) => (a.createdAt.getTime() - b.createdAt.getTime()) || (a.id < b.id ? -1 : 1))
+    .slice(0, params.limit ?? 50);
 
   const results: Array<{ orderId: string; orderNumber: string; status: OrderStatus; remaining: number }> = [];
 
@@ -442,22 +466,26 @@ export async function allocateHeldOrders(params: { storeId?: string; variantId?:
         }
 
         if (!anyOutstanding) {
+          // A backordered order was already CONFIRMED; only its stock position changes.
           await tx.order.update({
             where: { id: order.id },
-            data: { status: 'CONFIRMED', inventoryStatus: 'RESERVED', confirmedAt: new Date() },
+            data: { status: 'CONFIRMED', inventoryStatus: 'RESERVED', confirmedAt: order.confirmedAt ?? new Date() },
           });
           await tx.orderStatusHistory.create({
             data: {
               orderId: order.id,
               dimension: 'order',
-              fromStatus: 'ON_HOLD',
+              fromStatus: order.status,
               toStatus: 'CONFIRMED',
-              reason: 'Stock became available — allocated from the on-hold queue',
+              reason:
+                order.status === 'ON_HOLD'
+                  ? 'Stock became available — allocated from the on-hold queue'
+                  : 'Backordered units were allocated once stock arrived',
             },
           });
           await notify(tx, {
             type: 'SUCCESS',
-            title: `Order ${order.orderNumber} released from hold`,
+            title: order.status === 'ON_HOLD' ? `Order ${order.orderNumber} released from hold` : `Order ${order.orderNumber} is fully allocated`,
             message: 'Sufficient stock is now available. The order can be dispatched.',
             link: `/orders/${order.id}`,
             orderId: order.id,
@@ -465,7 +493,13 @@ export async function allocateHeldOrders(params: { storeId?: string; variantId?:
         }
       }),
     );
-    results.push({ orderId: order.id, orderNumber: order.orderNumber, status: anyOutstanding ? 'ON_HOLD' : 'CONFIRMED', remaining: order.items.length });
+    results.push({
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      // A backorder that is still short stays CONFIRMED — it never became ON_HOLD.
+      status: anyOutstanding ? order.status : 'CONFIRMED',
+      remaining: order.items.length,
+    });
   }
   return results;
 }

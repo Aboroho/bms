@@ -184,7 +184,7 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 - `npx next build` → **succeeds**; 68 routes emit (58 pages + 10 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **88 tests, 12 files, all green** (pure logic only — no database).
+- `npm test` → **94 tests, 13 files, all green** (pure logic only — no database).
 - ESLint (`npm run lint`, flat config) → **0 problems**, including the client-boundary rules.
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 76,529 bytes).
@@ -198,10 +198,10 @@ files, 9 domain modules, 74 Prisma models.
    and built; nothing has executed against a database (stub engines). The first deploy must
    run `prisma migrate deploy`, `npm run db:seed`, then walk one order → delivery → COD
    settlement → return → refund.
-2. **Broader automated tests.** 88 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 94 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
-   settings declaration + wiring, opening-balance arithmetic, CSV export escaping and formula
-   injection, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
+   settings declaration + wiring, opening-balance arithmetic, backorder queue selection,
+   CSV export escaping and formula injection, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
    database — reservations on confirm, hold backfill, settlement idempotency, period lock,
    transfer shortfall posting, production value conservation.
 3. ~~Docs~~ **Done**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,

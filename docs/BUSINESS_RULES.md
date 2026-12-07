@@ -112,7 +112,7 @@ Settings are policy, not decoration. Each one below is read by the module that e
 
 | Setting | Default | What changes |
 | --- | --- | --- |
-| `selling.allow_negative_stock` | off | Off: a shortfall puts the order `ON_HOLD`. On: the order confirms as an explicit backorder (logged on the order), and `dispatchOrder` still refuses the missing units — the stock ledger never goes negative. |
+| `selling.allow_negative_stock` | off | Off: a shortfall puts the order `ON_HOLD`. On: the order confirms as a **backorder** — see the lifecycle below. Either way the stock ledger never goes negative. |
 | `selling.low_stock_threshold` | 5 | Reorder level for products that have no explicit `lowStockAlert`; drives the dashboard list. |
 | `selling.return_window_days` | 7 | Returns are refused once this many days have passed since delivery. `0` disables the window. |
 | `fulfilment.default_courier` | `steadfast` | Only the Steadfast adapter ships today; any other value makes submission fail loudly instead of sending to the wrong provider. |
@@ -120,6 +120,19 @@ Settings are policy, not decoration. Each one below is read by the module that e
 | `stock.count_tolerance` | 0 | Count variances at or below this quantity are ignored when posting a count. |
 | `stock.allow_transfer_shortfall` | on | Off: a short transfer receipt is rejected outright; on: the difference is written off as transfer loss at the destination. |
 | `accounting.require_period_for_postings` | off | On: any posting with no accounting period covering its date is refused (`PERIOD_LOCKED`). A period that exists must be open either way. |
+
+### Backorder lifecycle (`selling.allow_negative_stock` = on)
+
+1. **Confirm with a shortfall.** The order becomes `CONFIRMED` with `inventoryStatus`
+   `PARTIALLY_RESERVED` or `NOT_ALLOCATED` — never `RESERVED`, because not all of it is set
+   aside. The shortfall is written into the order's internal notes and its status history, so
+   the fact is recorded rather than implied.
+2. **Stock arrives.** `allocateHeldOrders` serves *one* queue ordered by order age, covering both
+   `ON_HOLD` orders and backordered `CONFIRMED` orders. A backorder therefore cannot be stranded.
+3. **Fully allocated.** `inventoryStatus` becomes `RESERVED` and fulfilment is notified.
+4. **Dispatch is the hard gate.** `dispatchOrder` refuses while any line has
+   `reservedQuantity < quantity`, naming the SKU and the missing units. Goods never leave the
+   shelf without a reservation, so COGS can never be recognised for units the ledger did not hold.
 
 ---
 
