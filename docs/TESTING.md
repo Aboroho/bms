@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-npm test            # vitest run — 64 tests, 8 files, no database
+npm test            # vitest run — 94 tests, 13 files, no database
 npm run typecheck   # tsc --noEmit
 npm run verify:all  # schema SQL + typecheck + tests
 npm run test:watch  # during development
@@ -28,6 +28,11 @@ make its point, it belongs in the integration tier (§4) which is not yet built.
 | `tests/unit/documents.test.ts` | 5 | number format, zero padding past 6 digits, per-scope sequences, yearly reset |
 | `tests/unit/settings.test.ts` | 8 | unique/namespaced keys, valid groups, boolean and numeric defaults parse, safe shipped defaults, every setting is described |
 | `tests/unit/navigation.test.ts` | 6 | every sidebar link resolves to a real `page.tsx`, every declared permission exists, no duplicate routes, mobile bar stays small |
+| `tests/unit/settings-wiring.test.ts` | 2 | **every declared policy setting is actually read** by the module that enforces it — a setting nobody reads is a lie in the UI. Reads the source tree; fails if a key loses its reader or moves module |
+| `tests/unit/opening-balances.test.ts` | 5 | opening-boundary equity is derived exactly at paisa precision; a self-balancing set is refused, an insolvent opening debits the owner |
+| `tests/unit/backorder-queue.test.ts` | 7 | the allocation queue serves `ON_HOLD` **and** backordered `CONFIRMED` orders in true age order; tie-break is deterministic; dispatched/reserved orders excluded |
+| `tests/unit/csv-export.test.ts` | 12 | CSV escaping, CRLF, UTF-8 BOM, decimal precision preserved, and formula-injection neutralisation (`=`, `+`, `-`, `@`) without mangling genuine negative amounts |
+| `tests/unit/error-mapping.test.ts` | 7 | user-facing messages survive; database-down becomes "nothing was saved" not an opaque crash; raw SQL/constraint text and PII never reach the client |
 
 ## 3. How to add a test
 
@@ -37,8 +42,11 @@ make its point, it belongs in the integration tier (§4) which is not yet built.
 4. If it touches `@/lib/db/prisma`, it will throw `Unit tests must not hit the database` — that
    is intentional. Extract the pure rule and test that instead; see how
    `returns-eligibility.test.ts` re-states the service arithmetic.
-5. Prefer a table of cases over repeated `it()` blocks when testing arithmetic.
-6. Assert on **money strings** (`toFixed(2)`), not on `Decimal` objects, so a formatting regression
+5. **If you add a setting, the wiring test already covers you.** It scans `src/` for the key
+   string and for the module named in its anchor table. Add the key to the catalogue, read it
+   where it is enforced, and extend the anchors in `settings-wiring.test.ts`.
+6. Prefer a table of cases over repeated `it()` blocks when testing arithmetic.
+7. Assert on **money strings** (`toFixed(2)`), not on `Decimal` objects, so a formatting regression
    is caught too.
 
 ```ts
@@ -60,6 +68,9 @@ These need a real MySQL instance and are the highest-value next tests:
 | --- | --- | --- |
 | Reservation | confirm an order with insufficient stock | order `ON_HOLD`, partial reservation kept, no negative stock |
 | Hold backfill | receive stock for a held order, run the job | reservation completed, order leaves `ON_HOLD` |
+| Backorder | confirm with `selling.allow_negative_stock` on, then dispatch before stock arrives | order is `CONFIRMED`/`PARTIALLY_RESERVED`, dispatch refused with the short SKUs named; after stock arrives the same job allocates it and dispatch succeeds |
+| Opening balances | post an opening set, then post one dated later | second opening refused (`CONFLICT`); only one `OPENING_BALANCE` journal per date |
+| Export | download sales CSV with a customer name starting `=` | cell written as `'=...`, opens as text in Excel |
 | Delivery | mark delivered twice | second call is refused or idempotent; revenue posted once |
 | Settlement | reconcile with an unmatched line | refused; nothing posted |
 | Settlement | reconcile the same statement twice | second call returns "already reconciled", no duplicate journal |
@@ -81,10 +92,11 @@ transaction boundary is wrong.
 
 ## 6. Build gates
 
-A change is not done until all four pass:
+A change is not done until all five pass (`npm run verify:all` chains the first four):
 
 ```bash
 node scripts/verify-schema-sql.mjs   # migration SQL still matches schema.prisma
+npm run lint                         # eslint flat config, --max-warnings=0, boundary rules
 npm run typecheck                    # zero errors, no `any` shortcuts that hide a bug
 npm test                             # all green
 npm run build                        # all routes compile as pages
