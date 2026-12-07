@@ -319,3 +319,124 @@ describe('sales returns and refunds', () => {
     expect(entry.lines.some((line) => line.accountCode === ACC.BKASH)).toBe(false);
   });
 });
+
+describe('exchange of goods', () => {
+  const base = {
+    exchangeId: 'ex1',
+    reference: 'EXC-2026-000001',
+    orderNumber: 'ORD-2026-000042',
+    storeId: 's1',
+    entryDate: new Date('2026-12-02'),
+  };
+
+  it('an even swap reverses the return and records the replacement sale without touching cash', async () => {
+    await postings.postExchange(tx, {
+      ...base,
+      returnedValue: '1000',
+      newValue: '1000',
+      exchangeCharge: '0',
+      priceDifference: '0',
+    });
+
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(amountOf(lineOf(entry, ACC.SALES_RETURNS).debit).toFixed(2)).toBe('1000.00');
+    expect(amountOf(lineOf(entry, ACC.SALES_IN_STORE).credit).toFixed(2)).toBe('1000.00');
+    expect(entry.lines.some((line) => line.accountCode === ACC.CASH)).toBe(false);
+  });
+
+  it('charges the customer the price difference and keeps the handling fee as income', async () => {
+    // returned 1000, new 1300, fee 50 => customer pays 350
+    await postings.postExchange(tx, {
+      ...base,
+      returnedValue: '1000',
+      newValue: '1300',
+      exchangeCharge: '50',
+      priceDifference: '350',
+    });
+
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(amountOf(lineOf(entry, ACC.CASH).debit).toFixed(2)).toBe('350.00');
+    expect(amountOf(lineOf(entry, ACC.EXCHANGE_INCOME).credit).toFixed(2)).toBe('50.00');
+    expect(amountOf(lineOf(entry, ACC.SALES_IN_STORE).credit).toFixed(2)).toBe('1300.00');
+  });
+
+  it('refunds the customer when the replacement is cheaper — cash leaves the drawer', async () => {
+    // returned 1000, new 800, fee 20 => we hand back 180
+    await postings.postExchange(tx, {
+      ...base,
+      returnedValue: '1000',
+      newValue: '800',
+      exchangeCharge: '20',
+      priceDifference: '-180',
+    });
+
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(amountOf(lineOf(entry, ACC.CASH).credit).toFixed(2)).toBe('180.00');
+    expect(entry.lines.some((line) => line.credit !== undefined && line.accountCode === ACC.CASH)).toBe(true);
+  });
+
+  it('puts the replacement on the revenue account the order actually belongs to', async () => {
+    await postings.postExchange(tx, {
+      ...base,
+      returnedValue: '500',
+      newValue: '500',
+      exchangeCharge: '0',
+      priceDifference: '0',
+      revenueAccountCode: ACC.SALES_ONLINE,
+    });
+    expect(captured[0].lines.some((line) => line.accountCode === ACC.SALES_ONLINE)).toBe(true);
+    expect(captured[0].lines.some((line) => line.accountCode === ACC.SALES_IN_STORE)).toBe(false);
+  });
+
+  it('refuses a negative handling fee', async () => {
+    await expect(
+      postings.postExchange(tx, {
+        ...base,
+        returnedValue: '100',
+        newValue: '100',
+        exchangeCharge: '-10',
+        priceDifference: '-10',
+      }),
+    ).rejects.toThrow(/cannot be negative/i);
+  });
+
+  it('posts the stock legs separately so a stock failure cannot post cash', async () => {
+    await postings.postExchangeStock(tx, {
+      exchangeId: 'ex1',
+      reference: 'EXC-2026-000001',
+      storeId: 's1',
+      entryDate: new Date('2026-12-02'),
+      returnedCost: '600',
+      outgoingCost: '750',
+    });
+
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(entry.sourceId).toBe('STOCK:ex1');
+    expect(amountOf(lineOf(entry, ACC.INVENTORY).debit).toFixed(2)).toBe('600.00');
+    const cogsDebit = entry.lines
+      .filter((line) => line.accountCode === ACC.COGS)
+      .reduce((sum, line) => sum.plus(amountOf(line.debit)), new Decimal(0));
+    const cogsCredit = entry.lines
+      .filter((line) => line.accountCode === ACC.COGS)
+      .reduce((sum, line) => sum.plus(amountOf(line.credit)), new Decimal(0));
+    expect(cogsDebit.toFixed(2)).toBe('750.00');
+    expect(cogsCredit.toFixed(2)).toBe('600.00');
+    expect(entry.lines.some((line) => line.accountCode === ACC.CASH)).toBe(false);
+  });
+
+  it('skips an exchange with nothing to post', async () => {
+    const result = await postings.postExchange(tx, {
+      ...base,
+      returnedValue: '0',
+      newValue: '0',
+      exchangeCharge: '0',
+      priceDifference: '0',
+    });
+    expect(result).toBeNull();
+    expect(captured).toHaveLength(0);
+  });
+});

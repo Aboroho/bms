@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-npm test            # vitest run — 147 tests, 18 files, no database
+npm test            # vitest run — 154 tests, 18 files, no database
 npm run typecheck   # tsc --noEmit
 npm run verify:all  # schema SQL + typecheck + tests
 npm run test:watch  # during development
@@ -33,7 +33,7 @@ make its point, it belongs in the integration tier (§4) which is not yet built.
 | `tests/unit/backorder-queue.test.ts` | 7 | the allocation queue serves `ON_HOLD` **and** backordered `CONFIRMED` orders in true age order; tie-break is deterministic; dispatched/reserved orders excluded |
 | `tests/unit/csv-export.test.ts` | 12 | CSV escaping, CRLF, UTF-8 BOM, decimal precision preserved, and formula-injection neutralisation (`=`, `+`, `-`, `@`) without mangling genuine negative amounts |
 | `tests/unit/owner-movements.test.ts` | 8 | runs the **real** `postOwnerMovement`: an investment is `Dr cash / Cr 3010`, a withdrawal is `Dr 3020 / Cr cash`, neither touches a 5xxx account, and both balance to the paisa |
-| `tests/unit/postings.test.ts` | 19 | the real posting engine with `postJournal` mocked: delivery recognition (revenue, delivery income, COGS, COD receivable), purchase receipt with freight capitalised, courier settlement clearing the receivable **and refusing a non-reconciling statement**, stock adjustments (damage vs shrinkage vs found stock), sales returns keeping damaged goods out of saleable stock, and refunds crediting the method actually used; every entry is independently re-checked for balance and non-negative lines |
+| `tests/unit/postings.test.ts` | 26 | the real posting engine with `postJournal` mocked: delivery recognition (revenue, delivery income, COGS, COD receivable), purchase receipt with freight capitalised, courier settlement clearing the receivable **and refusing a non-reconciling statement**, stock adjustments (damage vs shrinkage vs found stock), sales returns keeping damaged goods out of saleable stock, refunds crediting the method actually used, and exchanges (even swap, cash collected, cash refunded, fee as income, stock legs as a separate entry); every entry is independently re-checked for balance and non-negative lines |
 | `tests/unit/payroll.test.ts` | 9 | runs the **real** `postPayroll` with the journal mocked: accrual is `Dr 5230 / Cr 2100`, payment is `Dr 2100 / Cr 1010` — it caught the original implementation double-debiting salaries on payment |
 | `tests/unit/cash-sessions.test.ts` | 13 | the real `openCashSession` / `closeCashSession` over an in-memory Prisma double: the opening float is not counted twice, a second open drawer is refused, the drawer agreeing posts nothing, a 0.75 difference is tolerance, a shortage is `Dr 5320 / Cr 1010`, an overage is `Dr 1010 / Cr 5320`, and an unexplained material variance is refused without closing the session |
 | `tests/unit/chart-of-accounts.test.ts` | 6 | the seed array itself: no duplicate code (the seed upserts by code, so a duplicate silently overwrites an account's type), every account sits in its conventional numeric block, every account the posting engine maps to exists **and is a system account**, and every group account is undeletable — it caught 5030 being classed as income inside the expense block and six unmapped system accounts |

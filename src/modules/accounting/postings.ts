@@ -1,6 +1,7 @@
 import 'server-only';
 import type { TxClient } from '@/lib/db/prisma';
 import { Decimal, roundMoney, toDecimal, type DecimalLike } from '@/lib/formatting/money';
+import { AppError } from '@/lib/errors/app-error';
 import { postJournal, type JournalLineInput } from './journal-service';
 import { ACC, salesAccountForOrderType, cashAccountForMethod, type AccountCode } from './chart-of-accounts';
 
@@ -610,6 +611,146 @@ export async function postPayroll(
     sourceId: input.payrollId,
     entryDate: input.entryDate,
     description: input.paid ? 'Salary paid' : 'Salary accrued',
+    storeId: input.storeId,
+    postedById: input.postedById,
+    lines,
+  });
+}
+
+/**
+ * Exchange, money leg.
+ *
+ * An exchange is a return and a counter sale in one visit, plus a restocking fee and whatever
+ * cash balances the two. Posting it as a single "swap" line would hide three separate events, so
+ * the entry names all of them:
+ *
+ *   Rt = what the returned goods were worth to the customer (the price on the original order)
+ *   Nw = what the goods leaving are worth today
+ *   F  = restocking / handling fee (never negative)
+ *   D  = Nw − Rt + F, the cash the customer pays (positive) or receives (negative)
+ *
+ *   Dr 4100 Sales Returns        Rt        the original sale of these units is reversed
+ *   Cr 4011 Sales — In Store     Nw        the replacement is a sale, handed over at the counter
+ *   Cr 4030 Exchange fees        F         the fee is income, not a discount on the new item
+ *   Dr 1010 Cash                 D         only when D > 0
+ *   Cr 1010 Cash                |D|        only when D < 0
+ *
+ * Debits always equal credits because D is *defined* as the figure that closes the gap. Stock
+ * and cost of goods are a separate entry (`postExchangeStock`) so a stock failure can never
+ * leave the ledger claiming cash that never changed hands.
+ */
+export async function postExchange(
+  tx: TxClient,
+  input: {
+    exchangeId: string;
+    reference: string;
+    orderNumber: string;
+    storeId: string | null;
+    entryDate: Date;
+    /** What the returned goods were worth to the customer, at the order's own prices. */
+    returnedValue: DecimalLike;
+    /** What the goods leaving are worth today. */
+    newValue: DecimalLike;
+    /** Restocking / handling fee. Never negative. */
+    exchangeCharge: DecimalLike;
+    /** Positive: the customer pays. Negative: we refund. */
+    priceDifference: DecimalLike;
+    /** Which revenue account the replacement sale belongs on. Defaults to the in-store channel. */
+    revenueAccountCode?: string;
+    postedById?: string | null;
+  },
+) {
+  const returned = roundMoney(toDecimal(input.returnedValue));
+  const outgoing = roundMoney(toDecimal(input.newValue));
+  const fee = roundMoney(toDecimal(input.exchangeCharge));
+  const difference = roundMoney(toDecimal(input.priceDifference));
+
+  if (fee.isNegative()) throw AppError.validation('An exchange charge cannot be negative.');
+  if (returned.isZero() && outgoing.isZero() && fee.isZero()) return null;
+
+  const lines: JournalLineInput[] = [];
+
+  // 1. The returned goods come off the customer's hands: revenue reversed at the price they paid.
+  if (returned.greaterThan(0)) {
+    lines.push({ accountCode: ACC.SALES_RETURNS, debit: returned, description: `Exchange return — ${input.reference}` });
+  }
+
+  // 2. The goods leaving are a sale of the new item, valued at today's price.
+  if (outgoing.greaterThan(0)) {
+    lines.push({
+      accountCode: input.revenueAccountCode ?? ACC.SALES_IN_STORE,
+      credit: outgoing,
+      description: `Exchange sale — ${input.reference}`,
+    });
+  }
+
+  // 3. The restocking fee is income, not a discount against the new item.
+  if (fee.greaterThan(0)) {
+    lines.push({ accountCode: ACC.EXCHANGE_INCOME, credit: fee, description: `Exchange handling fee — ${input.reference}` });
+  }
+
+  // 4. Only the net difference changes the drawer. Because returned − outgoing − fee = −difference
+  //    by construction, this single line is what makes the entry balance.
+  if (difference.greaterThan(0)) {
+    lines.push({ accountCode: ACC.CASH, debit: difference, description: `Collected on exchange — ${input.reference}` });
+  } else if (difference.isNegative()) {
+    lines.push({ accountCode: ACC.CASH, credit: difference.abs(), description: `Refunded on exchange — ${input.reference}` });
+  }
+
+  if (!lines.length) return null;
+
+  return postJournal(tx, {
+    source: 'EXCHANGE',
+    sourceId: input.exchangeId,
+    entryDate: input.entryDate,
+    description: `Exchange ${input.reference} against ${input.orderNumber}`,
+    storeId: input.storeId,
+    postedById: input.postedById,
+    lines,
+  });
+}
+
+/**
+ * Exchange, stock legs: the returned units go back to saleable inventory and the outgoing units
+ * leave it, each at the weighted-average cost the inventory service actually applied.
+ *
+ *   Dr 1200 Inventory  returnedCost   / Cr 5001 COGS   returnedCost
+ *   Dr 5001 COGS       outgoingCost   / Cr 1200 Inventory outgoingCost
+ *
+ * Posted separately from the money leg so a stock failure cannot leave the ledger claiming cash
+ * that never changed hands. Both are wrapped in the same transaction by the caller.
+ */
+export async function postExchangeStock(
+  tx: TxClient,
+  input: {
+    exchangeId: string;
+    reference: string;
+    storeId: string | null;
+    entryDate: Date;
+    returnedCost: DecimalLike;
+    outgoingCost: DecimalLike;
+    postedById?: string | null;
+  },
+) {
+  const returnedCost = roundMoney(toDecimal(input.returnedCost));
+  const outgoingCost = roundMoney(toDecimal(input.outgoingCost));
+  if (returnedCost.isZero() && outgoingCost.isZero()) return null;
+
+  const lines: JournalLineInput[] = [];
+  if (returnedCost.greaterThan(0)) {
+    lines.push({ accountCode: ACC.INVENTORY, debit: returnedCost, description: `Returned stock — ${input.reference}` });
+    lines.push({ accountCode: ACC.COGS, credit: returnedCost, description: `COGS relief — ${input.reference}` });
+  }
+  if (outgoingCost.greaterThan(0)) {
+    lines.push({ accountCode: ACC.COGS, debit: outgoingCost, description: `Exchange COGS — ${input.reference}` });
+    lines.push({ accountCode: ACC.INVENTORY, credit: outgoingCost, description: `Stock out — ${input.reference}` });
+  }
+
+  return postJournal(tx, {
+    source: 'EXCHANGE',
+    sourceId: `STOCK:${input.exchangeId}`,
+    entryDate: input.entryDate,
+    description: `Exchange stock movement ${input.reference}`,
     storeId: input.storeId,
     postedById: input.postedById,
     lines,

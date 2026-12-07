@@ -9,6 +9,7 @@ import {
   approveReturn,
   receiveReturn,
   inspectReturn,
+  createExchange,
   createRefund,
   payRefund,
 } from '@/modules/returns/return-service';
@@ -182,5 +183,57 @@ export async function searchOrderForReturn(query: string): Promise<ActionResult<
       select: { id: true, orderNumber: true, customerName: true, status: true, grandTotal: true },
     });
     return actionOk(orders.map((order) => ({ ...order, grandTotal: String(order.grandTotal), status: order.status as string })));
+  });
+}
+
+/**
+ * Exchange: the customer hands back item(s) and takes different item(s) in the same visit.
+ *
+ * Both halves move through the inventory service inside one transaction, so a failure cannot
+ * leave the returned unit back in stock while the replacement never left. The charge and the
+ * price difference are computed by the service — the form only previews them.
+ */
+export async function createExchangeAction(
+  raw: unknown,
+): Promise<ActionResult<{ exchangeId: string; reference: string; priceDifference: string }>> {
+  return runAction(async () => {
+    const session = await requirePermission('returns.manage');
+    const input = z
+      .object({
+        orderId: z.string().min(1),
+        reason: z.string().trim().min(5, 'Describe the reason for the exchange').max(400),
+        notes: z.string().trim().max(2000).optional().nullable(),
+        returnedItems: z.array(z.object({ orderItemId: z.string().min(1), quantity: qty })).min(1, 'Choose what is coming back'),
+        newItems: z.array(z.object({ variantId: z.string().min(1), quantity: qty })).min(1, 'Choose what is going out'),
+        exchangeCharge: z
+          .union([z.string(), z.number()])
+          .optional()
+          .nullable()
+          .transform((value) => (value === null || value === undefined || value === '' ? '0' : String(value))),
+        chargeReason: z.string().trim().max(200).optional().nullable(),
+      })
+      .parse(raw);
+
+    const result = await createExchange(session, {
+      orderId: input.orderId,
+      reason: input.reason,
+      notes: input.notes ?? undefined,
+      returnedItems: input.returnedItems,
+      newItems: input.newItems,
+      exchangeCharge: input.exchangeCharge,
+      chargeReason: input.chargeReason ?? undefined,
+    });
+
+    revalidatePath('/returns');
+    revalidatePath('/returns/exchanges');
+    revalidatePath(`/orders/${input.orderId}`);
+    return actionOk(
+      { exchangeId: result.exchangeId, reference: result.reference, priceDifference: result.priceDifference.toFixed(2) },
+      `Exchange ${result.reference} completed — ${
+        result.priceDifference.isNegative()
+          ? `refund ${result.priceDifference.abs().toFixed(2)} to the customer`
+          : `collect ${result.priceDifference.toFixed(2)} from the customer`
+      }.`,
+    );
   });
 }

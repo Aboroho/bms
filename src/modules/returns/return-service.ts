@@ -542,6 +542,7 @@ export async function createExchange(session: ActiveSession, input: ExchangeInpu
     });
 
     const charge = roundMoney(toDecimal(input.exchangeCharge ?? 0));
+    if (charge.isNegative()) throw AppError.validation('An exchange charge cannot be negative.');
     const priceDifference = roundMoney(newValue.minus(returnedValue).plus(charge));
     const reference = await nextDocumentNumber(tx, 'EXCHANGE');
 
@@ -579,23 +580,32 @@ export async function createExchange(session: ActiveSession, input: ExchangeInpu
     });
 
     // Returned units come back into stock; new units leave stock. Both use the inventory
-    // service so the ledger stays authoritative.
+    // service so the ledger stays authoritative, and both keep the *actual* cost the inventory
+    // engine applied — the returned unit at the cost the original order sold it for, the outgoing
+    // unit at today's weighted average. Guessing either would make the COGS legs drift.
     const { receiveStock, adjustStock } = await import('@/modules/inventory/inventory-service');
+    let returnedCost = new Decimal(0);
+    let outgoingCost = new Decimal(0);
+
     for (const line of inLines) {
+      const cost = roundMoney(line.qty.times(line.orderItem.costBasisUnit));
       await receiveStock(tx, {
         storeId: order.storeId,
         variantId: line.orderItem.variantId,
         quantity: line.qty,
-        receivedValue: roundMoney(line.qty.times(line.orderItem.costBasisUnit)),
+        receivedValue: cost,
         type: 'RETURN_RESTOCK',
         referenceType: 'exchange',
         referenceId: exchange.id,
         notes: `Exchange return ${reference}`,
         performedById: session.user.id,
       });
+      // Inventory rises by exactly the value handed to receiveStock (weighted average recalculates
+      // the unit cost, it does not revalue the receipt).
+      returnedCost = returnedCost.plus(cost);
     }
     for (const line of outLines) {
-      await adjustStock(tx, {
+      const result = await adjustStock(tx, {
         storeId: order.storeId,
         variantId: line.variant.id,
         quantity: line.qty,
@@ -605,7 +615,35 @@ export async function createExchange(session: ActiveSession, input: ExchangeInpu
         performedById: session.user.id,
         direction: 'OUT',
       });
+      outgoingCost = outgoingCost.plus(result.value);
     }
+
+    // Money already moved at the counter (the difference was taken or handed over in this
+    // transaction), so the exchange entry settles to cash rather than raising a payable.
+    const { postExchange, postExchangeStock } = await import('@/modules/accounting/postings');
+    const { salesAccountForOrderType } = await import('@/modules/accounting/chart-of-accounts');
+    await postExchangeStock(tx, {
+      exchangeId: exchange.id,
+      reference,
+      storeId: order.storeId,
+      entryDate: new Date(),
+      returnedCost,
+      outgoingCost,
+      postedById: session.user.id,
+    });
+    await postExchange(tx, {
+      exchangeId: exchange.id,
+      reference,
+      orderNumber: order.orderNumber,
+      storeId: order.storeId,
+      entryDate: new Date(),
+      returnedValue,
+      newValue,
+      exchangeCharge: charge,
+      priceDifference,
+      revenueAccountCode: salesAccountForOrderType(order.orderType),
+      postedById: session.user.id,
+    });
 
     await tx.exchange.update({ where: { id: exchange.id }, data: { status: 'COMPLETED', completedAt: new Date() } });
 
@@ -617,7 +655,11 @@ export async function createExchange(session: ActiveSession, input: ExchangeInpu
       summary: `Exchange ${reference} completed — returned ${returnedValue.toFixed(2)}, new ${newValue.toFixed(
         2,
       )}, charge ${charge.toFixed(2)}, difference ${priceDifference.toFixed(2)}`,
-      metadata: { priceDifference: priceDifference.toFixed(2) },
+      metadata: {
+        priceDifference: priceDifference.toFixed(2),
+        returnedCost: returnedCost.toFixed(2),
+        outgoingCost: outgoingCost.toFixed(2),
+      },
     });
 
     return { exchangeId: exchange.id, reference, priceDifference, returnedValue, newValue, charge };

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Plus, Undo2 } from 'lucide-react';
+import { ArrowLeftRight, Plus, Undo2 } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { FilterSelect } from '@/components/shared/filter-select';
 import { Pagination } from '@/components/shared/pagination';
@@ -65,11 +65,18 @@ export default async function ReturnsPage({
         breadcrumbs={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Returns' }]}
         actions={
           hasPermission(session, 'returns.manage') ? (
-            <Button asChild size="sm">
-              <Link href="/returns/new">
-                <Plus className="size-4" /> New return
-              </Link>
-            </Button>
+            <div className="flex gap-2">
+              <Button asChild size="sm" variant="outline">
+                <Link href="/returns/exchanges/new">
+                  <ArrowLeftRight className="size-4" /> New exchange
+                </Link>
+              </Button>
+              <Button asChild size="sm">
+                <Link href="/returns/new">
+                  <Plus className="size-4" /> New return
+                </Link>
+              </Button>
+            </div>
           ) : null
         }
       />

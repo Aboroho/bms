@@ -26,6 +26,7 @@ type ActionResult<T> =
 | GET | `/api/media/:id` | session | streams a product image with `Content-Type` from the stored magic-number sniff and `X-Content-Type-Options: nosniff` |
 | POST | `/api/notifications/read-all` | session | marks the caller's notifications read |
 | GET | `/api/orders/:id/returnable` | `returns.manage` | order lines with `deliveredQuantity`, `alreadyReturned`, `returnableQuantity`, `unitPrice` |
+| GET | `/api/orders/:id/exchangeable` | `returns.manage` | the same order as an *exchange* sees it: the order's store (for availability), channel, and per-line `unitPrice` net of the line's share of the order discount — the value the customer actually paid |
 | GET | `/api/export/sales` | `reports.export` | sales CSV: `?from=&to=&storeId=`; order-level rows with recognised sales, COGS, gross profit, delivery and refunds. 20,000-row cap, audited on every download |
 | GET | `/api/export/inventory` | `reports.export` | stock valuation CSV: WAC, on-hand/reserved/damaged, plus the 1200 ledger cross-check printed as a footer (including the difference when it does not reconcile) |
 | GET | `/api/export/payables` | `reports.export` | supplier payables CSV: billed, paid, purchase outstanding, opening balance, total |
@@ -102,6 +103,7 @@ must hold (ADMIN holds everything implicitly).
 | `inspectReturnAction` | `returns.inspect` | per line: `GOOD` / `DAMAGED` / `UNSALEABLE` / `MISSING` |
 | `createRefundAction` | `returns.refund` (+ `returns.refund_exception` above cap) | `{orderId, returnId?, amount, method, payImmediately?, exceptionReason?}` → `{reference, isException}` |
 | `payRefundAction` | `returns.refund` | marks an approved refund paid |
+| `createExchangeAction` | `returns.manage` | `{orderId, reason≥5, returnedItems[{orderItemId, quantity}], newItems[{variantId, quantity}], exchangeCharge?, chargeReason?}` → `{exchangeId, reference, priceDifference}`; stock and both journal entries post inside one transaction |
 | `searchOrderForReturn` | `returns.manage` | query → delivered orders |
 
 ### Courier & settlements — `courier-actions.ts`

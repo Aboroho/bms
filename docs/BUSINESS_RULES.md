@@ -40,6 +40,8 @@ names where it is enforced, because a rule that only lives in a document is a ru
 | R6 | Above that cap, the refund requires the `returns.refund_exception` permission **and** a written reason of 10+ characters. It is recorded as an exception in the audit log. | `createRefundAction` |
 | R7 | Refunds are capped per order, not per return, so three small returns cannot refund the same money three times. | `createRefund` |
 | R8 | A refund marked "not paid immediately" is `APPROVED` (a liability) and only becomes cash when `payRefund` runs. | `payRefund` |
+| R9 | An exchange is **not** a refund and **not** a plain sale. The returned units are reversed at the price the customer paid (`4100`), the replacement is a counter sale on the order's own revenue account, the handling fee is income (`4030`), and only the price difference moves cash (`1010`). | `postExchange` |
+| R10 | Exchange stock is posted as its own entry: returned units back into `1200` at the cost the order recorded, replacement out at today's weighted average. A stock failure must not leave the ledger claiming cash that never moved. | `postExchangeStock` |
 
 ## 4. Stock
 

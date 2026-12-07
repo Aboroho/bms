@@ -61,6 +61,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Orders', href: '/orders', icon: ShoppingCart, permission: 'orders.view', mobile: true },
       { label: 'Customers', href: '/customers', icon: Users, permission: 'customers.view' },
       { label: 'Returns & Exchanges', href: '/returns', icon: Undo2, permission: 'returns.view', mobile: true },
+      { label: 'Exchanges', href: '/returns/exchanges', icon: ArrowLeftRight, permission: 'returns.view' },
     ],
   },
   {

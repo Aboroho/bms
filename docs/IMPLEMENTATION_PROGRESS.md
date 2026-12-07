@@ -184,17 +184,17 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 ## 8. Build health
 
 - `npx tsc --noEmit` → **0 errors**
-- `npx next build` → **succeeds**; 73 routes emit (61 pages + 12 API handlers). The
+- `npx next build` → **succeeds**; 76 routes emit (63 pages + 13 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **147 tests, 18 files, all green** (no database; posting functions
+- `npm test` → **154 tests, 18 files, all green** (no database; posting functions
   are exercised with `postJournal` mocked at a single seam).
 - ESLint (`npm run lint`, flat config) → **0 problems**, including the client-boundary rules.
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 78,003 bytes; 824 columns, 121
   foreign keys, 40 enum columns checked against the data model).
 
-Counts at the time of writing: 61 dashboard pages, 12 API route handlers, 15 server-action
+Counts at the time of writing: 63 dashboard pages, 13 API route handlers, 15 server-action
 files, 12 domain modules, 75 Prisma models.
 
 ## 9. Pending work (ordered)
@@ -211,7 +211,7 @@ files, 12 domain modules, 75 Prisma models.
      (`docs/BUSINESS_RULES.md` §9).
    - The service-level integration tier (real database, transaction rollback per test) is still
      unwritten; `docs/TESTING.md` §4 lists the exact scenarios it must cover.
-2. **Broader automated tests.** 147 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 154 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
    settings declaration + wiring, opening-balance arithmetic, backorder queue selection, owner
    capital direction, payroll accrual/payment direction and net-pay arithmetic, the real posting
@@ -219,8 +219,9 @@ files, 12 domain modules, 75 Prisma models.
    stock adjustments, sales returns with damaged-goods split, refunds per payment method — every
    entry asserted balanced), cash sessions (float not double-counted, shortage and overage
    direction, unexplained variance refused), chart-of-accounts integrity (no duplicate codes, every
-   mapped account protected from deletion, conventional numeric blocks), CSV export escaping and
-   formula injection, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
+   mapped account protected from deletion, conventional numeric blocks), exchanges (even swap,
+   balance collected, refund handed back, fee as income, stock legs posted separately), CSV
+   export escaping and formula injection, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
    database — reservations on confirm, hold backfill, settlement idempotency, period lock,
    transfer shortfall posting, production value conservation.
 3. ~~Docs~~ **Done**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,
@@ -248,7 +249,13 @@ files, 12 domain modules, 75 Prisma models.
    physical count. A difference inside `TILL_TOLERANCE` posts nothing; anything larger needs an
    explanation of at least ten characters and posts to `5320 Cash Over / Short`. Covered by
    `tests/unit/cash-sessions.test.ts`.
-   Still no UI: exchange swaps (`Exchange`, `ExchangeItem`).
+   **Exchanges — done**: `/returns/exchanges` lists every swap and `/returns/exchanges/new`
+   records one. The returned units are reversed at the price the customer paid, the replacement is
+   a counter sale on the order's own revenue account, the handling fee is income (4030), and only
+   the difference moves cash. Stock moves in the same transaction — back in at the original cost,
+   out at today's weighted average — and the two postings are separate entries so a stock failure
+   cannot leave the ledger claiming cash that never changed hands. Covered by the exchange cases in
+   `tests/unit/postings.test.ts`.
 6. Exchanges UI (service `createExchange` exists; returns UI covers refunds, not swaps).
 7. Report exports — **CSV done for sales**; the export plumbing is shared, so each remaining
    report is a route plus a column mapping. Format:
