@@ -1,0 +1,261 @@
+/**
+ * The posting engine, tested against the real functions.
+ *
+ * Every posting is mocked at exactly one seam — `postJournal` — so the lines each business event
+ * produces are asserted directly. That covers the part where a mistake balances perfectly and is
+ * still wrong: the wrong account, the wrong direction, or revenue recognised at the wrong moment.
+ *
+ * What is asserted for every entry:
+ *   - debits equal credits (the ledger's own precondition, checked independently here)
+ *   - no negative amount on either side
+ *   - the specific accounts and directions the business rule requires
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Decimal } from '@/lib/formatting/money';
+import { ACC } from '@/modules/accounting/chart-of-accounts';
+
+interface Captured {
+  source: string;
+  sourceId?: string | null;
+  description?: string;
+  orderId?: string | null;
+  purchaseId?: string | null;
+  courierPaymentId?: string | null;
+  lines: Array<{ accountCode: string; debit?: unknown; credit?: unknown }>;
+}
+
+const captured: Captured[] = [];
+
+vi.mock('@/modules/accounting/journal-service', () => ({
+  postJournal: vi.fn(async (_tx: unknown, input: Captured) => {
+    captured.push(input);
+    return { id: `j-${captured.length}`, entryNumber: `JV-${captured.length}`, totalDebit: new Decimal(0), totalCredit: new Decimal(0), alreadyExisted: false };
+  }),
+}));
+
+const postings = await import('@/modules/accounting/postings');
+const tx = {} as never;
+const amountOf = (value: unknown) => (value === undefined || value === null ? new Decimal(0) : new Decimal(value as never));
+
+/** Independent balance check — not the service's own guard. */
+function assertBalanced(entry: Captured) {
+  const debit = entry.lines.reduce((sum, line) => sum.plus(amountOf(line.debit)), new Decimal(0));
+  const credit = entry.lines.reduce((sum, line) => sum.plus(amountOf(line.credit)), new Decimal(0));
+  expect(debit.toFixed(2), `entry ${entry.source} is not balanced`).toBe(credit.toFixed(2));
+  for (const line of entry.lines) {
+    expect(amountOf(line.debit).isNegative(), `${line.accountCode} negative debit`).toBe(false);
+    expect(amountOf(line.credit).isNegative(), `${line.accountCode} negative credit`).toBe(false);
+  }
+}
+
+const lineOf = (entry: Captured, code: string) => {
+  const line = entry.lines.find((row) => row.accountCode === code);
+  expect(line, `no line for account ${code} in ${entry.source}`).toBeDefined();
+  return line!;
+};
+
+beforeEach(() => {
+  captured.length = 0;
+});
+
+describe('delivery recognition', () => {
+  const base = {
+    orderId: 'o1',
+    orderNumber: 'ORD-0001',
+    orderType: 'ONLINE' as const,
+    storeId: 's1',
+    entryDate: new Date('2026-12-05'),
+    salesAmount: '1000',
+    deliveryIncome: '80',
+    cogsAmount: '600',
+  };
+
+  it('recognises revenue, delivery income, COGS and the COD receivable', async () => {
+    await postings.postDeliveryRecognition(tx, { ...base, isCod: true });
+    const [entry] = captured;
+
+    expect(entry.source).toBe('ORDER_DELIVERY');
+    assertBalanced(entry);
+    expect(amountOf(lineOf(entry, ACC.SALES_ONLINE).credit).toFixed(2)).toBe('1000.00');
+    expect(amountOf(lineOf(entry, ACC.DELIVERY_INCOME).credit).toFixed(2)).toBe('80.00');
+    expect(amountOf(lineOf(entry, ACC.COURIER_RECEIVABLE).debit).toFixed(2)).toBe('1080.00');
+    expect(amountOf(lineOf(entry, ACC.COGS).debit).toFixed(2)).toBe('600.00');
+    expect(amountOf(lineOf(entry, ACC.INVENTORY).credit).toFixed(2)).toBe('600.00');
+  });
+
+  it('debits cash instead of a receivable for a prepaid order', async () => {
+    await postings.postDeliveryRecognition(tx, { ...base, isCod: false });
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(entry.lines.some((line) => line.accountCode === ACC.COURIER_RECEIVABLE)).toBe(false);
+  });
+
+  it('posts nothing when there is nothing to recognise', async () => {
+    const result = await postings.postDeliveryRecognition(tx, {
+      ...base,
+      salesAmount: '0',
+      deliveryIncome: '0',
+      cogsAmount: '0',
+      isCod: true,
+    });
+    expect(result).toBeNull();
+    expect(captured).toHaveLength(0);
+  });
+
+  it('keeps COGS off the entry when the order carried no cost (e.g. a service)', async () => {
+    await postings.postDeliveryRecognition(tx, { ...base, cogsAmount: '0', isCod: true });
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(entry.lines.some((line) => line.accountCode === ACC.COGS)).toBe(false);
+  });
+});
+
+describe('purchase receipt', () => {
+  it('capitalises stock and raises the supplier liability', async () => {
+    await postings.postPurchaseReceipt(tx, {
+      purchaseId: 'p1',
+      reference: 'PO-0001',
+      storeId: 's1',
+      entryDate: new Date('2026-12-02'),
+      inventoryValue: '10500',
+      supplierPayable: '10000',
+      chargeTotal: '500',
+      receiptId: 'grn1',
+    });
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(amountOf(lineOf(entry, ACC.INVENTORY).debit).toFixed(2)).toBe('10500.00');
+    expect(amountOf(lineOf(entry, ACC.ACCOUNTS_PAYABLE).credit).toFixed(2)).toBe('10000.00');
+    // Freight is credited out of the clearing account, not expensed.
+    expect(amountOf(lineOf(entry, ACC.FREIGHT_INBOUND).credit).toFixed(2)).toBe('500.00');
+  });
+
+  it('omits the freight line when there were no charges', async () => {
+    await postings.postPurchaseReceipt(tx, {
+      purchaseId: 'p1',
+      reference: 'PO-0001',
+      storeId: 's1',
+      entryDate: new Date(),
+      inventoryValue: '5000',
+      supplierPayable: '5000',
+      receiptId: 'grn1',
+    });
+    assertBalanced(captured[0]);
+    expect(captured[0].lines).toHaveLength(2);
+  });
+});
+
+describe('courier settlement', () => {
+  const settlement = {
+    courierPaymentId: 'cp1',
+    providerPaymentId: 'PAY-77',
+    entryDate: new Date('2026-12-06'),
+    storeId: 's1',
+    lines: [
+      { orderId: 'o1', collectedAmount: '1000', codCharge: '10', deliveryCharge: '60', otherDeduction: '0' },
+      { orderId: 'o2', collectedAmount: '500', codCharge: '5', deliveryCharge: '60', otherDeduction: '5' },
+    ],
+    // gross 1500 − (cod 15 + delivery 120 + other 5) = 1360
+    netAmount: '1360',
+  };
+
+  it('clears the COD receivable and books the courier deductions as expenses', async () => {
+    await postings.postCourierSettlement(tx, settlement);
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(amountOf(lineOf(entry, ACC.CASH_IN_TRANSIT).debit).toFixed(2)).toBe('1360.00');
+    expect(amountOf(lineOf(entry, ACC.COD_FEES).debit).toFixed(2)).toBe('15.00');
+    expect(amountOf(lineOf(entry, ACC.COURIER_CHARGES).debit).toFixed(2)).toBe('120.00');
+    expect(amountOf(lineOf(entry, ACC.COURIER_OTHER).debit).toFixed(2)).toBe('5.00');
+    expect(amountOf(lineOf(entry, ACC.COURIER_RECEIVABLE).credit).toFixed(2)).toBe('1500.00');
+  });
+
+  it('refuses a statement whose arithmetic does not reconcile', async () => {
+    await expect(
+      postings.postCourierSettlement(tx, { ...settlement, netAmount: '1500' }),
+    ).rejects.toThrow(/does not reconcile/);
+    expect(captured).toHaveLength(0);
+  });
+
+  it('holds an unmatched receipt in a liability account instead of inventing income', async () => {
+    await postings.postCourierSettlement(tx, {
+      ...settlement,
+      lines: [{ orderId: null, collectedAmount: '300', codCharge: '0', deliveryCharge: '0', otherDeduction: '0' }],
+      netAmount: '300',
+      unallocatedAmount: '300',
+    });
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(amountOf(lineOf(entry, ACC.COURIER_HELD).credit).toFixed(2)).toBe('300.00');
+    expect(entry.lines.some((line) => line.accountCode === ACC.COURIER_RECEIVABLE)).toBe(false);
+  });
+});
+
+describe('stock adjustment', () => {
+  it('writes off shrinkage from inventory into the adjustment expense', async () => {
+    await postings.postStockAdjustment(tx, {
+      adjustmentId: 'adj1',
+      reference: 'ADJ-0001',
+      storeId: 's1',
+      entryDate: new Date(),
+      value: '250',
+      direction: 'OUT',
+      reason: 'DAMAGED',
+      damaged: true,
+    });
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(amountOf(lineOf(entry, ACC.INVENTORY).credit).toFixed(2)).toBe('250.00');
+    // Damage has its own expense account; ordinary shrinkage uses the adjustment-loss account.
+    expect(amountOf(lineOf(entry, ACC.COGS_DAMAGED).debit).toFixed(2)).toBe('250.00');
+  });
+
+  it('books found stock as an adjustment gain, never as sales', async () => {
+    await postings.postStockAdjustment(tx, {
+      adjustmentId: 'adj2',
+      reference: 'ADJ-0002',
+      storeId: 's1',
+      entryDate: new Date(),
+      value: '120',
+      direction: 'IN',
+      reason: 'FOUND',
+    });
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(amountOf(lineOf(entry, ACC.INVENTORY).debit).toFixed(2)).toBe('120.00');
+    expect(amountOf(lineOf(entry, ACC.ADJUSTMENT_GAIN).credit).toFixed(2)).toBe('120.00');
+  });
+
+  it('posts nothing for a zero-value adjustment', async () => {
+    const result = await postings.postStockAdjustment(tx, {
+      adjustmentId: 'adj3',
+      reference: 'ADJ-0003',
+      storeId: 's1',
+      entryDate: new Date(),
+      value: '0',
+      direction: 'OUT',
+      reason: 'DATA_CORRECTION',
+    });
+    expect(result).toBeNull();
+  });
+});
+
+describe('every posting stays balanced', () => {
+  it('holds for a matrix of amounts, including paisa values', async () => {
+    for (const amount of ['0.01', '1.00', '9999.99', '123456.78']) {
+      captured.length = 0;
+      await postings.postDeliveryRecognition(tx, {
+        orderId: `o-${amount}`,
+        orderNumber: 'ORD',
+        orderType: 'IN_STORE',
+        storeId: 's1',
+        entryDate: new Date(),
+        salesAmount: amount,
+        deliveryIncome: '0',
+        cogsAmount: amount,
+        isCod: false,
+      });
+      assertBalanced(captured[0]);
+    }
+  });
+});
