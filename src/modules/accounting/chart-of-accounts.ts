@@ -99,6 +99,7 @@ export const CHART_OF_ACCOUNTS: AccountSeed[] = [
 /** System account codes used by automatic journal mappings (never delete these). */
 export const ACC = {
   CASH: '1010',
+  PAYROLL_PAYABLE: '2100',
   CASH_IN_TRANSIT: '1015',
   BKASH: '1020',
   NAGAD: '1021',

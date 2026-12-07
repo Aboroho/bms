@@ -3,92 +3,99 @@
  *
  * The failure this catches is subtle and expensive: collapsing accrual and payment into one
  * entry makes unpaid wages disappear from the balance sheet, so the business looks more
- * profitable and less indebted than it is. Both halves are asserted separately, plus the
- * net-pay arithmetic that decides how much is owed.
+ * profitable and less indebted than it is.
+ *
+ * These assertions run against the **real** `postPayroll` (with `postJournal` mocked to capture
+ * its lines), not against a copy of its logic — a test that re-implements the function only
+ * proves the test agrees with itself.
  */
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACC } from '@/modules/accounting/chart-of-accounts';
-import { Decimal, roundMoney, toDecimal } from '@/lib/formatting/money';
+import { Decimal } from '@/lib/formatting/money';
 
-/** Mirrors the lines built by `postPayroll`. */
-function payrollLines(amount: string, paid: boolean) {
-  const value = new Decimal(amount);
-  return [
-    { accountCode: ACC.SALARIES, debit: value, credit: new Decimal(0) },
-    { accountCode: paid ? ACC.CASH : '2100', debit: new Decimal(0), credit: value },
-  ];
-}
+const captured: Array<{ source: string; sourceId?: string | null; lines: Array<{ accountCode: string; debit: unknown; credit: unknown }> }> = [];
 
-/** Mirrors the net-pay rule in `createPayrollRun`. */
-function netPay(gross: string, deduction = '0') {
-  const g = roundMoney(toDecimal(gross));
-  const d = roundMoney(toDecimal(deduction));
-  if (g.lessThanOrEqualTo(0)) throw new Error('gross must be positive');
-  if (d.isNegative()) throw new Error('deduction cannot be negative');
-  if (d.greaterThan(g)) throw new Error('deduction exceeds gross');
-  const net = roundMoney(g.minus(d));
-  if (net.lessThanOrEqualTo(0)) throw new Error('net must be positive');
-  return { gross: g, deduction: d, net };
-}
+vi.mock('@/modules/accounting/journal-service', () => ({
+  postJournal: vi.fn(async (_tx: unknown, input: { source: string; sourceId?: string | null; lines: unknown[] }) => {
+    captured.push(input as never);
+    return { id: 'journal-1', entryNumber: 'JV-000001', totalDebit: new Decimal(0), totalCredit: new Decimal(0), alreadyExisted: false };
+  }),
+}));
 
-describe('payroll accrual and payment', () => {
-  it('accrual debits salary expense and credits payroll payable', () => {
-    const rows = payrollLines('25000', false);
-    expect(rows[0].accountCode).toBe(ACC.SALARIES);
-    expect(rows[0].debit.toFixed(2)).toBe('25000.00');
-    expect(rows[1].accountCode).toBe('2100');
-    expect(rows[1].credit.toFixed(2)).toBe('25000.00');
+const { postPayroll } = await import('@/modules/accounting/postings');
+
+const fakeTx = {} as never;
+/** A journal line omits the side it does not use; treat absent as zero, not as an error. */
+const amountOf = (value: unknown) => (value === undefined || value === null ? new Decimal(0) : new Decimal(value as never));
+
+beforeEach(() => {
+  captured.length = 0;
+});
+
+describe('postPayroll — accrual', () => {
+  it('debits 5230 Salaries and credits 2100 Payroll Payable', async () => {
+    await postPayroll(fakeTx, { payrollId: 'p1', storeId: null, entryDate: new Date('2026-12-31'), amount: '25000', paid: false });
+
+    expect(captured).toHaveLength(1);
+    const [entry] = captured;
+    expect(entry.source).toBe('PAYROLL');
+    expect(entry.sourceId).toBe('p1');
+
+    const salaries = entry.lines.find((line) => line.accountCode === ACC.SALARIES)!;
+    const payable = entry.lines.find((line) => line.accountCode === '2100')!;
+    expect(amountOf(salaries.debit).toFixed(2)).toBe('25000.00');
+    expect(amountOf(salaries.credit).isZero()).toBe(true);
+    expect(amountOf(payable.credit).toFixed(2)).toBe('25000.00');
   });
 
-  it('payment debits payroll payable and credits cash — not the expense again', () => {
-    const rows = payrollLines('25000', true);
-    expect(rows[0].accountCode).toBe(ACC.SALARIES);
-    expect(rows[1].accountCode).toBe(ACC.CASH);
-    // Cash leaves, so it must be a credit.
-    expect(rows[1].credit.toFixed(2)).toBe('25000.00');
-    expect(rows[1].debit.isZero()).toBe(true);
-  });
-
-  it('never posts a negative cash movement', () => {
-    for (const paid of [true, false]) {
-      for (const row of payrollLines('1', paid)) {
-        expect(row.debit.isNegative()).toBe(false);
-        expect(row.credit.isNegative()).toBe(false);
-      }
-    }
-  });
-
-  it('salaries are an expense account, payroll payable is a liability', () => {
-    expect(ACC.SALARIES.startsWith('5')).toBe(true);
-    expect('2100'.startsWith('2')).toBe(true);
+  it('does not touch cash when accruing', async () => {
+    await postPayroll(fakeTx, { payrollId: 'p1', storeId: null, entryDate: new Date(), amount: '1000', paid: false });
+    expect(captured[0].lines.some((line) => line.accountCode === ACC.CASH)).toBe(false);
   });
 });
 
-describe('net pay', () => {
-  it('subtracts an advance from gross', () => {
-    const result = netPay('25000', '5000');
-    expect(result.net.toFixed(2)).toBe('20000.00');
+describe('postPayroll — payment', () => {
+  it('credits cash, never the expense account a second time', async () => {
+    await postPayroll(fakeTx, { payrollId: 'p1:PAY', storeId: null, entryDate: new Date(), amount: '25000', paid: true });
+
+    const [entry] = captured;
+    expect(entry.sourceId).toBe('p1:PAY');
+    const cash = entry.lines.find((line) => line.accountCode === ACC.CASH)!;
+    expect(amountOf(cash.credit).toFixed(2)).toBe('25000.00');
+    // Regression guard: the first implementation debited 5230 Salaries again on payment, which
+    // doubled the expense and left 2100 Payable outstanding forever.
+    const salariesLines = entry.lines.filter((line) => line.accountCode === ACC.SALARIES);
+    expect(salariesLines.every((line) => amountOf(line.credit).isZero())).toBe(true);
+    const payable = entry.lines.find((line) => line.accountCode === '2100')!;
+    expect(amountOf(payable.debit).toFixed(2)).toBe('25000.00');
   });
 
-  it('accepts a run with no deduction', () => {
-    expect(netPay('18000').net.toFixed(2)).toBe('18000.00');
+  it('uses a distinct idempotency key from the accrual so the two cannot collide', async () => {
+    await postPayroll(fakeTx, { payrollId: 'p1', storeId: null, entryDate: new Date(), amount: '1', paid: false });
+    await postPayroll(fakeTx, { payrollId: 'p1:PAY', storeId: null, entryDate: new Date(), amount: '1', paid: true });
+    expect(captured.map((entry) => entry.sourceId)).toEqual(['p1', 'p1:PAY']);
+  });
+});
+
+describe('postPayroll — edge cases', () => {
+  it('posts nothing for a zero amount', async () => {
+    const result = await postPayroll(fakeTx, { payrollId: 'p1', storeId: null, entryDate: new Date(), amount: '0', paid: true });
+    expect(result).toBeNull();
+    expect(captured).toHaveLength(0);
   });
 
-  it('rejects a deduction larger than gross', () => {
-    expect(() => netPay('1000', '1500')).toThrow(/exceeds gross/);
+  it('keeps a negative-safe zero credit on the unused side of each line', async () => {
+    await postPayroll(fakeTx, { payrollId: 'p1', storeId: null, entryDate: new Date(), amount: '5000', paid: true });
+    for (const line of captured[0].lines) {
+      expect(amountOf(line.debit).isNegative()).toBe(false);
+      expect(amountOf(line.credit).isNegative()).toBe(false);
+    }
   });
+});
 
-  it('rejects a negative deduction', () => {
-    expect(() => netPay('1000', '-100')).toThrow(/negative/);
-  });
-
-  it('rejects a zero or negative gross', () => {
-    expect(() => netPay('0')).toThrow(/positive/);
-    expect(() => netPay('-500')).toThrow(/positive/);
-  });
-
-  it('is exact at paisa precision', () => {
-    const result = netPay('25000.55', '1250.30');
-    expect(result.net.toFixed(2)).toBe('23750.25');
+describe('payroll accounts', () => {
+  it('salaries are a 5xxx expense and payroll payable is a 2xxx liability', () => {
+    expect(ACC.SALARIES.startsWith('5')).toBe(true);
+    expect('2100'.startsWith('2')).toBe(true);
   });
 });

@@ -589,6 +589,22 @@ export async function postPayroll(
 ) {
   const amount = roundMoney(toDecimal(input.amount));
   if (amount.isZero()) return null;
+
+  // Two genuinely different entries, not one with a swapped account:
+  //   accrue  Dr 5230 Salaries        / Cr 2100 Payroll Payable
+  //   pay     Dr 2100 Payroll Payable / Cr 1010 Cash
+  // Debiting salaries again on payment would double the expense and leave the liability
+  // outstanding forever — the exact error this split exists to prevent.
+  const lines = input.paid
+    ? [
+        { accountCode: ACC.PAYROLL_PAYABLE, debit: amount, description: 'Clear payroll payable' },
+        { accountCode: ACC.CASH, credit: amount, description: 'Salary paid' },
+      ]
+    : [
+        { accountCode: ACC.SALARIES, debit: amount, description: 'Salary expense' },
+        { accountCode: ACC.PAYROLL_PAYABLE, credit: amount, description: 'Payroll payable' },
+      ];
+
   return postJournal(tx, {
     source: 'PAYROLL',
     sourceId: input.payrollId,
@@ -596,9 +612,6 @@ export async function postPayroll(
     description: input.paid ? 'Salary paid' : 'Salary accrued',
     storeId: input.storeId,
     postedById: input.postedById,
-    lines: [
-      { accountCode: ACC.SALARIES, debit: amount, description: 'Salary expense' },
-      { accountCode: input.paid ? ACC.CASH : '2100', credit: amount, description: input.paid ? 'Salary paid' : 'Payroll payable' },
-    ],
+    lines,
   });
 }

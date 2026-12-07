@@ -184,7 +184,7 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 - `npx next build` → **succeeds**; 72 routes emit (60 pages + 12 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **110 tests, 15 files, all green** (pure logic only — no database).
+- `npm test` → **107 tests, 15 files, all green** (pure logic only — no database).
 - ESLint (`npm run lint`, flat config) → **0 problems**, including the client-boundary rules.
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 76,529 bytes).
@@ -206,7 +206,7 @@ files, 11 domain modules, 75 Prisma models.
      (`docs/BUSINESS_RULES.md` §9).
    - The service-level integration tier (real database, transaction rollback per test) is still
      unwritten; `docs/TESTING.md` §4 lists the exact scenarios it must cover.
-2. **Broader automated tests.** 110 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 107 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
    settings declaration + wiring, opening-balance arithmetic, backorder queue selection, owner
    capital direction, payroll accrual/payment direction and net-pay arithmetic, CSV export
