@@ -606,6 +606,22 @@ export interface AdjustmentInput {
   adjustmentId?: string;
   notes?: string;
   performedById?: string;
+  /** Links the movement to the stock-count line that produced it (audit traceability). */
+  countLineId?: string;
+  /**
+   * Overrides the movement's reference fields. Adjustments default to
+   * `referenceType: 'adjustment'`; production and other callers pass their own so the
+   * ledger records the real business event rather than a generic adjustment.
+   */
+  referenceType?: string;
+  referenceId?: string | null;
+  movementType?: InventoryMovementType;
+  /**
+   * Allow decrementing on-hand below the reserved quantity. Only used by stock counts,
+   * where a physical count is authoritative and the resulting negative availability is a
+   * genuine finding to be resolved, not a bug to be blocked.
+   */
+  allowNegative?: boolean;
 }
 
 /**
@@ -636,7 +652,11 @@ export async function adjustStock(
         `Cannot adjust out ${qty.toString()} — only ${availableBinQty.toString()} available in ${input.bin}.`,
       );
     }
-    if (input.bin === 'ON_HAND' && qty.greaterThan(balance.quantityOnHand.minus(balance.quantityReserved))) {
+    if (
+      input.bin === 'ON_HAND' &&
+      !input.allowNegative &&
+      qty.greaterThan(balance.quantityOnHand.minus(balance.quantityReserved))
+    ) {
       throw AppError.insufficientStock('Cannot adjust out stock that is reserved for an order.');
     }
     const newOnHand = input.bin === 'ON_HAND' ? roundQty(balance.quantityOnHand.minus(qty)) : balance.quantityOnHand;
@@ -659,7 +679,7 @@ export async function adjustStock(
     await writeMovement(tx, {
       storeId: input.storeId,
       variantId: input.variantId,
-      type: input.bin === 'DAMAGED' ? 'DAMAGE_WRITE_OFF' : 'ADJUSTMENT_OUT',
+      type: input.movementType ?? (input.bin === 'DAMAGED' ? 'DAMAGE_WRITE_OFF' : 'ADJUSTMENT_OUT'),
       fromBin: input.bin,
       toBin: input.bin,
       quantity: qty,
@@ -670,8 +690,9 @@ export async function adjustStock(
       quantityBefore: input.bin === 'ON_HAND' ? balance.quantityOnHand : availableBinQty,
       quantityAfter: input.bin === 'ON_HAND' ? newOnHand : roundQty(availableBinQty.minus(qty)),
       adjustmentId: input.adjustmentId,
-      referenceType: 'adjustment',
-      referenceId: input.adjustmentId,
+      countLineId: input.countLineId,
+      referenceType: input.referenceType ?? 'adjustment',
+      referenceId: input.referenceId ?? input.adjustmentId,
       notes: `${input.reason}: ${input.notes ?? ''}`.slice(0, 400),
       performedById: input.performedById,
     });
@@ -697,7 +718,7 @@ export async function adjustStock(
   await writeMovement(tx, {
     storeId: input.storeId,
     variantId: input.variantId,
-    type: 'ADJUSTMENT_IN',
+    type: input.movementType ?? 'ADJUSTMENT_IN',
     fromBin: input.bin,
     toBin: input.bin,
     quantity: qty,
@@ -708,8 +729,9 @@ export async function adjustStock(
     quantityBefore: balance.quantityOnHand,
     quantityAfter: newOnHand,
     adjustmentId: input.adjustmentId,
-    referenceType: 'adjustment',
-    referenceId: input.adjustmentId,
+    countLineId: input.countLineId,
+    referenceType: input.referenceType ?? 'adjustment',
+    referenceId: input.referenceId ?? input.adjustmentId,
     notes: `${input.reason}: ${input.notes ?? ''}`.slice(0, 400),
     performedById: input.performedById,
   });

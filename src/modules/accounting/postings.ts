@@ -509,6 +509,33 @@ export async function postStockAdjustment(
   });
 }
 
+/**
+ * Loss of stock while in transit between stores.
+ *
+ * The source store already relieved its inventory at dispatch, so the shortfall is written
+ * off against the destination store's adjustment-loss account (never as COGS — nothing was
+ * sold). Journals are idempotent per reference via the (source, sourceId) constraint.
+ */
+export async function postTransferLoss(
+  tx: TxClient,
+  input: { reference: string; storeId: string; entryDate: Date; amount: DecimalLike; postedById?: string | null },
+) {
+  const value = roundMoney(toDecimal(input.amount));
+  if (value.isZero()) return null;
+  return postJournal(tx, {
+    source: 'INVENTORY_ADJUSTMENT',
+    sourceId: `transfer-loss:${input.reference}`,
+    entryDate: input.entryDate,
+    description: `Stock lost in transit (${input.reference})`,
+    storeId: input.storeId,
+    postedById: input.postedById,
+    lines: [
+      { accountCode: ACC.ADJUSTMENT_LOSS, debit: value, description: `Transfer shortfall — ${input.reference}` },
+      { accountCode: ACC.INVENTORY, credit: value, description: `Inventory in transit written off — ${input.reference}` },
+    ],
+  });
+}
+
 /** Owner capital injection / withdrawal. */
 export async function postOwnerMovement(
   tx: TxClient,

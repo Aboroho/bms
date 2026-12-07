@@ -46,6 +46,7 @@ export async function GET(request: Request) {
             name: true,
             basePrice: true,
             baseDiscountPrice: true,
+            baseCost: true,
             images: { orderBy: [{ isPrimary: 'desc' }, { sortOrder: 'asc' }], take: 1, select: { mediaFileId: true, externalUrl: true } },
           },
         },
@@ -70,6 +71,7 @@ export async function GET(request: Request) {
         barcode: variant.barcode,
         attributes: variant.attributes.map((a) => `${a.attribute.name}: ${a.value}`).join(', '),
         price: String(price),
+        cost: String(variant.costOverride ?? variant.product.baseCost),
         discountPrice: discountPrice ? String(discountPrice) : null,
         imageUrl: variant.product.images[0]
           ? (variant.product.images[0].externalUrl ?? (variant.product.images[0].mediaFileId ? `/api/media/${variant.product.images[0].mediaFileId}` : null))

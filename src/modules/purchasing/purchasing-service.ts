@@ -532,29 +532,107 @@ export async function dispatchTransfer(session: ActiveSession, transferId: strin
   );
 }
 
-export async function receiveTransfer(session: ActiveSession, transferId: string) {
+/**
+ * Receive a transfer at the destination store.
+ *
+ * `lines` allows a partial receipt (goods lost or damaged in transit). Whatever was
+ * dispatched but not received is removed from in-transit and written off as transfer loss
+ * at the destination store, so the in-transit balance always returns to zero and the loss
+ * is visible instead of silently absorbed.
+ */
+export async function receiveTransfer(
+  session: ActiveSession,
+  transferId: string,
+  lines?: Array<{ itemId: string; receivedQuantity: string | number }>,
+) {
   return withDeadlockRetry(async () =>
     prisma.$transaction(async (tx) => {
       const transfer = await tx.storeTransfer.findUnique({ where: { id: transferId }, include: { items: true } });
       if (!transfer) throw AppError.notFound('Transfer not found.');
       if (transfer.status !== 'DISPATCHED') throw AppError.invalidTransition('Only dispatched transfers can be received.');
 
+      const receivedMap = new Map((lines ?? []).map((line) => [line.itemId, roundQty(toDecimal(line.receivedQuantity))]));
+      if (lines?.length) {
+        const validIds = new Set(transfer.items.map((item) => item.id));
+        for (const line of lines) {
+          if (!validIds.has(line.itemId)) throw AppError.validation('A receipt line does not belong to this transfer.');
+          if (receivedMap.get(line.itemId)!.greaterThan(0) === false) {
+            // zero is allowed (nothing arrived) but not negative — validated by roundQty/decimal parse
+          }
+        }
+      }
+
+      let receivedValue = new Decimal(0);
+      let shortfallValue = new Decimal(0);
+
       for (const item of transfer.items) {
+        const receivedQty = lines?.length ? (receivedMap.get(item.id) ?? new Decimal(0)) : item.quantity;
+        if (receivedQty.greaterThan(item.quantity)) {
+          throw AppError.validation('Received quantity cannot exceed the dispatched quantity.');
+        }
+        const shortfallQty = item.quantity.minus(receivedQty);
+        const unitValue = item.quantity.isZero() ? new Decimal(0) : item.lineValue.dividedBy(item.quantity);
+
+        // Clear the destination's in-transit balance for the full dispatched quantity.
         await tx.inventoryBalance.updateMany({
           where: { storeId: transfer.toStoreId, variantId: item.variantId, quantityInTransit: { gte: item.quantity } },
           data: { quantityInTransit: { decrement: item.quantity } },
         });
-        await receiveStock(tx, {
-          storeId: transfer.toStoreId,
-          variantId: item.variantId,
-          quantity: item.quantity,
-          receivedValue: item.lineValue,
-          type: 'TRANSFER_IN',
-          referenceType: 'transfer',
-          referenceId: transfer.id,
-          transferId: transfer.id,
-          notes: `Transfer ${transfer.reference} received`,
-          performedById: session.user.id,
+
+        if (receivedQty.greaterThan(0)) {
+          const lineReceivedValue = roundMoney(unitValue.times(receivedQty));
+          await receiveStock(tx, {
+            storeId: transfer.toStoreId,
+            variantId: item.variantId,
+            quantity: receivedQty,
+            receivedValue: lineReceivedValue,
+            type: 'TRANSFER_IN',
+            referenceType: 'transfer',
+            referenceId: transfer.id,
+            transferId: transfer.id,
+            notes: `Transfer ${transfer.reference} received`,
+            performedById: session.user.id,
+          });
+          receivedValue = receivedValue.plus(lineReceivedValue);
+        }
+
+        if (shortfallQty.greaterThan(0)) {
+          // Loss is recorded against the destination store at the transfer's own unit cost,
+          // so inventory value matches the ledger and the shortfall is auditable.
+          const lossValue = roundMoney(unitValue.times(shortfallQty));
+          await tx.inventoryMovement.create({
+            data: {
+              storeId: transfer.toStoreId,
+              variantId: item.variantId,
+              type: 'TRANSFER_LOSS',
+              fromBin: 'IN_TRANSIT',
+              toBin: null,
+              quantity: shortfallQty,
+              quantityBefore: new Decimal(0),
+              quantityAfter: new Decimal(0),
+              unitCost: item.unitCost,
+              totalCost: lossValue,
+              referenceType: 'transfer',
+              referenceId: transfer.id,
+              transferId: transfer.id,
+              notes: `Shortfall on transfer ${transfer.reference} (dispatched ${item.quantity}, received ${receivedQty})`,
+              performedById: session.user.id,
+            },
+          });
+          const { postTransferLoss } = await import('@/modules/accounting/postings');
+          await postTransferLoss(tx, {
+            reference: `${transfer.reference}-LOSS-${item.id.slice(-6)}`,
+            storeId: transfer.toStoreId,
+            entryDate: new Date(),
+            amount: lossValue,
+            postedById: session.user.id,
+          });
+          shortfallValue = shortfallValue.plus(lossValue);
+        }
+
+        await tx.storeTransferItem.update({
+          where: { id: item.id },
+          data: { receivedQuantity: receivedQty },
         });
       }
 
@@ -567,9 +645,10 @@ export async function receiveTransfer(session: ActiveSession, transferId: string
         entityType: 'StoreTransfer',
         entityId: transfer.id,
         storeId: transfer.toStoreId,
-        summary: `Transfer ${transfer.reference} received (${transfer.totalValue.toFixed(2)})`,
+        summary: `Transfer ${transfer.reference} received (${receivedValue.toFixed(2)}${shortfallValue.isZero() ? '' : `, loss ${shortfallValue.toFixed(2)}`})`,
+        metadata: { receivedValue: receivedValue.toFixed(2), shortfallValue: shortfallValue.toFixed(2) },
       });
-      return { ok: true };
+      return { ok: true, receivedValue, shortfallValue };
     }),
   );
 }
