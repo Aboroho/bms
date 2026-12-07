@@ -1,6 +1,6 @@
 # Database
 
-MySQL 8 / MariaDB 10.6, one schema, 74 models in `prisma/schema.prisma`, one migration
+MySQL 8 / MariaDB 10.6, one schema, 75 models in `prisma/schema.prisma`, one migration
 (`prisma/migrations/0001_init`, generated from the DMMF and verified against the schema by
 `scripts/verify-schema-sql.mjs`).
 

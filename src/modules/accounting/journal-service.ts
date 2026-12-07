@@ -44,6 +44,7 @@ export interface PostJournalInput {
   refundId?: string | null;
   expenseId?: string | null;
   courierPaymentId?: string | null;
+  ownerMovementId?: string | null;
   postedById?: string | null;
   lines: JournalLineInput[];
 }
@@ -171,6 +172,7 @@ export async function postJournal(tx: TxClient, input: PostJournalInput): Promis
       refundId: input.refundId ?? null,
       expenseId: input.expenseId ?? null,
       courierPaymentId: input.courierPaymentId ?? null,
+      ownerMovementId: input.ownerMovementId ?? null,
       totalDebit,
       totalCredit,
       status: 'POSTED',

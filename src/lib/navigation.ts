@@ -95,6 +95,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Journals', href: '/accounting/journals', icon: BookOpenCheck, permission: 'accounting.view' },
       { label: 'Expenses', href: '/expenses', icon: BadgeDollarSign, permission: 'expenses.view' },
       { label: 'Opening Balances', href: '/accounting/opening-balances', icon: Scale, permission: 'accounting.view' },
+      { label: "Owner's Capital", href: '/accounting/owner-movements', icon: Wallet, permission: 'accounting.view' },
       { label: 'Periods', href: '/accounting/periods', icon: CalendarClock, permission: 'accounting.periods' },
     ],
   },

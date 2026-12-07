@@ -63,6 +63,7 @@ model User {
   stockAdjustments StockAdjustment[]
   journalEntries   JournalEntry[]
   cashMovements    CashMovement[]
+  ownerMovements   OwnerMovement[]
   storeAccess      StoreAccess[]
 
   @@index([status])
@@ -194,6 +195,7 @@ model Store {
   purchases         Purchase[]
   expenses          Expense[]
   journalEntries    JournalEntry[]
+  ownerMovements    OwnerMovement[]
   employeePayrolls  EmployeePayroll[]
   cashMovements     CashMovement[]
   cashSessions      CashSession[]
@@ -1868,6 +1870,8 @@ model JournalEntry {
   expense          Expense?         @relation(fields: [expenseId], references: [id], onDelete: SetNull)
   courierPaymentId String?
   courierPayment   CourierPayment?  @relation(fields: [courierPaymentId], references: [id], onDelete: Restrict)
+  ownerMovementId  String?
+  ownerMovement    OwnerMovement?   @relation(fields: [ownerMovementId], references: [id], onDelete: SetNull)
 
   totalDebit     Decimal       @db.Decimal(14, 2)
   totalCredit    Decimal       @db.Decimal(14, 2)
@@ -1963,6 +1967,48 @@ model Expense {
   @@index([storeId])
   @@index([categoryId])
   @@map("expenses")
+}
+
+// =====================================================================================
+// 11b. OWNER CAPITAL MOVEMENTS
+// =====================================================================================
+
+/**
+ * Money the owner puts into or takes out of the business, as a first-class document.
+ *
+ * This is deliberately NOT an `Expense`: a withdrawal is not a cost and must never reduce
+ * profit. Each movement posts one journal (cash against Owner's Capital or Owner's Drawings)
+ * and stores its own reason, so a query of drawings is a query, not a reconstruction from the
+ * description text of journals.
+ */
+model OwnerMovement {
+  id          String       @id @default(cuid())
+  reference   String       @unique @db.VarChar(40)
+  kind        OwnerMovementKind
+  amount      Decimal      @db.Decimal(14, 2)
+  storeId     String?
+  store       Store?       @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  /// Cash or bank account code the money left from / arrived in (defaults to 1010 Cash).
+  accountCode String       @default("1010") @db.VarChar(20)
+  movementDate DateTime
+  /// Why the owner took money out / put it in. Required: "owner" is not a reason.
+  reason      String       @db.VarChar(400)
+  status      String       @default("POSTED") @db.VarChar(20)
+  createdById String?
+  createdBy   User?        @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime     @default(now())
+
+  journals JournalEntry[]
+
+  @@index([movementDate])
+  @@index([kind])
+  @@index([storeId])
+  @@map("owner_movements")
+}
+
+enum OwnerMovementKind {
+  INVESTMENT
+  WITHDRAWAL
 }
 
 // =====================================================================================

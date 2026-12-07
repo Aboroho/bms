@@ -1024,6 +1024,7 @@ CREATE TABLE `journal_entries` (
   `refundId` VARCHAR(191) NULL,
   `expenseId` VARCHAR(191) NULL,
   `courierPaymentId` VARCHAR(191) NULL,
+  `ownerMovementId` VARCHAR(191) NULL,
   `totalDebit` DECIMAL(14,2) NOT NULL,
   `totalCredit` DECIMAL(14,2) NOT NULL,
   `status` ENUM('DRAFT', 'POSTED', 'REVERSED') NOT NULL DEFAULT 'POSTED',
@@ -1085,6 +1086,22 @@ CREATE TABLE `expenses` (
   `createdById` VARCHAR(191) NULL,
   PRIMARY KEY (`id`),
   UNIQUE INDEX `expenses_reference_key` (`reference`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+CREATE TABLE `owner_movements` (
+  `id` VARCHAR(191) NOT NULL,
+  `reference` VARCHAR(40) NOT NULL,
+  `kind` ENUM('INVESTMENT', 'WITHDRAWAL') NOT NULL,
+  `amount` DECIMAL(14,2) NOT NULL,
+  `storeId` VARCHAR(191) NULL,
+  `accountCode` VARCHAR(20) NOT NULL DEFAULT '1010',
+  `movementDate` DATETIME(3) NOT NULL,
+  `reason` VARCHAR(400) NOT NULL,
+  `status` VARCHAR(20) NOT NULL DEFAULT 'POSTED',
+  `createdById` VARCHAR(191) NULL,
+  `createdAt` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE INDEX `owner_movements_reference_key` (`reference`)
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE `audit_logs` (
@@ -1266,6 +1283,7 @@ CREATE INDEX `journal_entries_returnId_idx` ON `journal_entries` (`returnId`);
 CREATE INDEX `journal_entries_refundId_idx` ON `journal_entries` (`refundId`);
 CREATE INDEX `journal_entries_expenseId_idx` ON `journal_entries` (`expenseId`);
 CREATE INDEX `journal_entries_courierPaymentId_idx` ON `journal_entries` (`courierPaymentId`);
+CREATE INDEX `journal_entries_ownerMovementId_idx` ON `journal_entries` (`ownerMovementId`);
 CREATE INDEX `journal_entries_postedById_idx` ON `journal_entries` (`postedById`);
 CREATE INDEX `journal_lines_journalEntryId_idx` ON `journal_lines` (`journalEntryId`);
 CREATE INDEX `journal_lines_accountId_idx` ON `journal_lines` (`accountId`);
@@ -1273,6 +1291,8 @@ CREATE INDEX `expenses_categoryId_idx` ON `expenses` (`categoryId`);
 CREATE INDEX `expenses_storeId_idx` ON `expenses` (`storeId`);
 CREATE INDEX `expenses_supplierId_idx` ON `expenses` (`supplierId`);
 CREATE INDEX `expenses_employeeId_idx` ON `expenses` (`employeeId`);
+CREATE INDEX `owner_movements_storeId_idx` ON `owner_movements` (`storeId`);
+CREATE INDEX `owner_movements_createdById_idx` ON `owner_movements` (`createdById`);
 CREATE INDEX `audit_logs_userId_idx` ON `audit_logs` (`userId`);
 CREATE INDEX `notifications_userId_idx` ON `notifications` (`userId`);
 CREATE INDEX `notifications_orderId_idx` ON `notifications` (`orderId`);
@@ -1387,6 +1407,7 @@ ALTER TABLE `journal_entries` ADD CONSTRAINT `journal_entries_returnId_fkey` FOR
 ALTER TABLE `journal_entries` ADD CONSTRAINT `journal_entries_refundId_fkey` FOREIGN KEY (`refundId`) REFERENCES `refunds` (`id`) ON DELETE SETNULL ON UPDATE CASCADE;
 ALTER TABLE `journal_entries` ADD CONSTRAINT `journal_entries_expenseId_fkey` FOREIGN KEY (`expenseId`) REFERENCES `expenses` (`id`) ON DELETE SETNULL ON UPDATE CASCADE;
 ALTER TABLE `journal_entries` ADD CONSTRAINT `journal_entries_courierPaymentId_fkey` FOREIGN KEY (`courierPaymentId`) REFERENCES `courier_payments` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE `journal_entries` ADD CONSTRAINT `journal_entries_ownerMovementId_fkey` FOREIGN KEY (`ownerMovementId`) REFERENCES `owner_movements` (`id`) ON DELETE SETNULL ON UPDATE CASCADE;
 ALTER TABLE `journal_entries` ADD CONSTRAINT `journal_entries_postedById_fkey` FOREIGN KEY (`postedById`) REFERENCES `users` (`id`) ON DELETE SETNULL ON UPDATE CASCADE;
 ALTER TABLE `journal_entries` ADD CONSTRAINT `journal_entries_reversalOfId_fkey` FOREIGN KEY (`reversalOfId`) REFERENCES `journal_entries` (`id`) ON DELETE RESTRICT ON UPDATE CASCADE;
 ALTER TABLE `journal_lines` ADD CONSTRAINT `journal_lines_journalEntryId_fkey` FOREIGN KEY (`journalEntryId`) REFERENCES `journal_entries` (`id`) ON DELETE CASCADE ON UPDATE CASCADE;
@@ -1395,6 +1416,8 @@ ALTER TABLE `expenses` ADD CONSTRAINT `expenses_categoryId_fkey` FOREIGN KEY (`c
 ALTER TABLE `expenses` ADD CONSTRAINT `expenses_storeId_fkey` FOREIGN KEY (`storeId`) REFERENCES `stores` (`id`) ON DELETE SETNULL ON UPDATE CASCADE;
 ALTER TABLE `expenses` ADD CONSTRAINT `expenses_supplierId_fkey` FOREIGN KEY (`supplierId`) REFERENCES `suppliers` (`id`) ON DELETE SETNULL ON UPDATE CASCADE;
 ALTER TABLE `expenses` ADD CONSTRAINT `expenses_employeeId_fkey` FOREIGN KEY (`employeeId`) REFERENCES `employees` (`id`) ON DELETE SETNULL ON UPDATE CASCADE;
+ALTER TABLE `owner_movements` ADD CONSTRAINT `owner_movements_storeId_fkey` FOREIGN KEY (`storeId`) REFERENCES `stores` (`id`) ON DELETE SETNULL ON UPDATE CASCADE;
+ALTER TABLE `owner_movements` ADD CONSTRAINT `owner_movements_createdById_fkey` FOREIGN KEY (`createdById`) REFERENCES `users` (`id`) ON DELETE SETNULL ON UPDATE CASCADE;
 ALTER TABLE `audit_logs` ADD CONSTRAINT `audit_logs_userId_fkey` FOREIGN KEY (`userId`) REFERENCES `users` (`id`) ON DELETE SETNULL ON UPDATE CASCADE;
 ALTER TABLE `notifications` ADD CONSTRAINT `notifications_userId_fkey` FOREIGN KEY (`userId`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE;
 ALTER TABLE `notifications` ADD CONSTRAINT `notifications_orderId_fkey` FOREIGN KEY (`orderId`) REFERENCES `orders` (`id`) ON DELETE CASCADE ON UPDATE CASCADE;

@@ -52,7 +52,7 @@ been executed.
 
 ## 3. Database schema — Done
 
-74 models, 39 enums, covering: users/roles/permissions/store access/sessions, stores,
+75 models, 40 enums, covering: users/roles/permissions/store access/sessions, stores,
 products/variants/attributes/categories/brands/media, inventory balances & movements,
 reservations, bins, stock adjustments/transfers/counts, production batches, suppliers &
 purchases (receipts, charges, payments), customers, orders (items, discounts, status
@@ -181,16 +181,16 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 ## 8. Build health
 
 - `npx tsc --noEmit` → **0 errors**
-- `npx next build` → **succeeds**; 70 routes emit (58 pages + 12 API handlers). The
+- `npx next build` → **succeeds**; 71 routes emit (59 pages + 12 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **94 tests, 13 files, all green** (pure logic only — no database).
+- `npm test` → **100 tests, 14 files, all green** (pure logic only — no database).
 - ESLint (`npm run lint`, flat config) → **0 problems**, including the client-boundary rules.
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 76,529 bytes).
 
-Counts at the time of writing: 58 dashboard pages, 12 API route handlers, 13 server-action
-files, 9 domain modules, 74 Prisma models.
+Counts at the time of writing: 59 dashboard pages, 12 API route handlers, 13 server-action
+files, 10 domain modules, 75 Prisma models.
 
 ## 9. Pending work (ordered)
 
@@ -206,10 +206,10 @@ files, 9 domain modules, 74 Prisma models.
      (`docs/BUSINESS_RULES.md` §9).
    - The service-level integration tier (real database, transaction rollback per test) is still
      unwritten; `docs/TESTING.md` §4 lists the exact scenarios it must cover.
-2. **Broader automated tests.** 94 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 100 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
-   settings declaration + wiring, opening-balance arithmetic, backorder queue selection,
-   CSV export escaping and formula injection, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
+   settings declaration + wiring, opening-balance arithmetic, backorder queue selection, owner
+   capital direction, CSV export escaping and formula injection, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
    database — reservations on confirm, hold backfill, settlement idempotency, period lock,
    transfer shortfall posting, production value conservation.
 3. ~~Docs~~ **Done**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,
@@ -222,8 +222,11 @@ files, 9 domain modules, 74 Prisma models.
    only, one side per account, refuses a self-balancing set, refuses a second opening for the
    same date, and refuses an opening dated after journal activity already exists. Covered by
    `tests/unit/opening-balances.test.ts`.
-5. Payroll / employees / cash sessions / owner movements — schema and posting helpers exist,
-   no UI.
+5. Owner movements — ~~done~~: `/accounting/owner-movements` records investments
+   (`Dr cash / Cr 3010`) and withdrawals (`Dr 3020 / Cr cash`), refuses a withdrawal that would
+   overdraw the account, links each to its journal, and is covered by
+   `tests/unit/owner-movements.test.ts`. Payroll / employees / cash sessions still have schema
+   and posting helpers (`postPayroll`, `CashSession`) but no UI.
 6. Exchanges UI (service `createExchange` exists; returns UI covers refunds, not swaps).
 7. Report exports — **CSV done for sales**; the export plumbing is shared, so each remaining
    report is a route plus a column mapping. Format:

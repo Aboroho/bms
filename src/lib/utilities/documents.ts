@@ -27,7 +27,8 @@ export type DocumentScope =
   | 'CUSTOMER'
   | 'SUPPLIER'
   | 'EMPLOYEE'
-  | 'STOCK_COUNT';
+  | 'STOCK_COUNT'
+  | 'OWNER';
 
 const PREFIX: Record<DocumentScope, string> = {
   ORDER: 'ORD',
@@ -48,6 +49,7 @@ const PREFIX: Record<DocumentScope, string> = {
   SUPPLIER: 'SUP',
   EMPLOYEE: 'EMP',
   STOCK_COUNT: 'CNT',
+  OWNER: 'OWN',
 };
 
 type Db = Pick<typeof prisma, 'documentSequence'> | Parameters<Parameters<typeof prisma.$transaction>[0]>[0];

@@ -134,6 +134,16 @@ Settings are policy, not decoration. Each one below is read by the module that e
    `reservedQuantity < quantity`, naming the SKU and the missing units. Goods never leave the
    shelf without a reservation, so COGS can never be recognised for units the ledger did not hold.
 
+### Owner capital is not profit
+
+| Movement | Journal | Why |
+| --- | --- | --- |
+| Owner puts money in (`INVESTMENT`) | Dr 1010 Cash / Cr 3010 Owner's Capital | It is a liability to the owner, not revenue. |
+| Owner takes money out (`WITHDRAWAL`) | Dr 3020 Owner's Drawings / Cr 1010 Cash | A return of capital, not a cost. Booking it as an expense would understate profit. |
+
+A withdrawal is refused if it would overdraw the chosen cash/bank account. Recorded at
+`/accounting/owner-movements`; each row keeps its own reason and links to its journal.
+
 ---
 
 ## 9. Acceptance walkthrough (use this after deploying)

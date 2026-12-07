@@ -8,6 +8,7 @@ import { prisma } from '@/lib/db/prisma';
 import { AppError } from '@/lib/errors/app-error';
 import { recordAudit } from '@/lib/utilities/audit';
 import { postJournal, postOpeningBalances, reverseJournal, validateJournalLines } from '@/modules/accounting/journal-service';
+import { createOwnerMovement } from '@/modules/accounting/owner-movement-service';
 import { CHART_OF_ACCOUNTS } from '@/modules/accounting/chart-of-accounts';
 import { toDecimal, roundMoney } from '@/lib/formatting/money';
 
@@ -391,6 +392,50 @@ export async function postOpeningBalancesAction(raw: unknown): Promise<ActionRes
     return actionOk(
       { entryNumber: result.entryNumber, balancingEquity: result.balancingEquity.toFixed(2) },
       `Opening balances posted as ${result.entryNumber}.`,
+    );
+  });
+}
+
+const ownerMovementSchema = z.object({
+  kind: z.enum(['INVESTMENT', 'WITHDRAWAL']),
+  amount: z.string().trim().min(1, 'Enter an amount'),
+  movementDate: z.string().min(1, 'Choose a date'),
+  reason: z.string().trim().min(5, 'Say why the owner moved this money').max(400),
+  storeId: z.string().optional().nullable(),
+  accountCode: z.string().trim().optional().nullable(),
+});
+
+/**
+ * Record an owner investment or withdrawal.
+ *
+ * Kept out of the expense screen on purpose: neither is a profit-and-loss event. The action
+ * delegates every rule (positive amount, reason required, no overdrawn withdrawal, one journal,
+ * audit) to the service so the same guarantees hold if a second caller is added later.
+ */
+export async function createOwnerMovementAction(
+  raw: unknown,
+): Promise<ActionResult<{ reference: string; journalNumber: string | null }>> {
+  return runAction(async () => {
+    const session = await requirePermission('accounting.post');
+    const input = ownerMovementSchema.parse(raw);
+
+    const movementDate = new Date(`${input.movementDate}T12:00:00.000`);
+    if (Number.isNaN(movementDate.getTime())) throw AppError.validation('Enter a valid date.');
+
+    const result = await createOwnerMovement(session, {
+      kind: input.kind,
+      amount: input.amount,
+      movementDate,
+      reason: input.reason,
+      storeId: input.storeId || null,
+      accountCode: input.accountCode || undefined,
+    });
+
+    revalidatePath('/accounting/owner-movements');
+    revalidatePath('/accounting');
+    return actionOk(
+      { reference: result.reference, journalNumber: result.journalNumber },
+      `${input.kind === 'INVESTMENT' ? 'Investment' : 'Withdrawal'} ${result.reference} recorded${result.journalNumber ? ` — journal ${result.journalNumber}` : ''}.`,
     );
   });
 }

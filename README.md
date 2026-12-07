@@ -74,13 +74,13 @@ See `docs/DEPLOYMENT_HOSTINGER.md` for the full host setup, cron entries and rol
 
 ```
 prisma/
-  schema.prisma            74 models — the domain in one file, grouped by area
+  schema.prisma            75 models — the domain in one file, grouped by area
   migrations/0001_init/    the entire schema as SQL (generated from the DMMF, verified)
   seed.ts                  idempotent reference data + first admin
 src/
   app/
     (auth)/login/          login screen
-    (dashboard)/           58 pages behind the app shell
+    (dashboard)/           59 pages behind the app shell
     api/                   auth, search endpoints, media streaming, cron jobs
   components/
     ui/                    primitives (button, dialog, table, badge…) — no business logic
@@ -125,8 +125,8 @@ Every route in the sidebar exists and is functional:
 | Finance | accounting (COA, journals, periods), reports (P&L, balance sheet, ledger, valuation, payables, COD ageing) |
 | Administration | stores, users, roles & permissions, audit trail, background jobs, settings, notifications, account |
 
-Numbers, not adjectives: **58 pages, 12 API handlers, 13 server-action files, 74 models,
-94 passing unit tests, `tsc` clean, `next build` clean.**
+Numbers, not adjectives: **59 pages, 12 API handlers, 13 server-action files, 75 models,
+100 passing unit tests, `tsc` clean, `next build` clean.**
 
 Deliberately **not** built yet (see `docs/IMPLEMENTATION_PROGRESS.md` §9): payroll UI, cash
 sessions, owner movements, exchange swaps, CSV/PDF exports, opening-balance entry screen. The
@@ -162,7 +162,7 @@ If you change this system, keep these true:
 ## Testing
 
 ```bash
-npm test            # vitest, 94 tests, no database required
+npm test            # vitest, 100 tests, no database required
 npm run doctor      # preflight: env, Prisma engine, migrations, seed state
 npm run typecheck   # tsc --noEmit
 npm run verify:all  # schema SQL + typecheck + tests

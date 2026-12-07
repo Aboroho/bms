@@ -117,6 +117,8 @@ must hold (ADMIN holds everything implicitly).
 `syncChartOfAccountsAction`, `saveAccountAction`, `setAccountActiveAction` (`accounting.manage`);
 `postManualJournalAction` (`accounting.post` — validated server-side, not just in the UI);
 `reverseJournalAction` (`accounting.reverse`, reason ≥ 10);
+`createOwnerMovementAction` (`accounting.post` — investment or withdrawal, always audited, never
+an expense account, refuses an overdrawn withdrawal);
 `postOpeningBalancesAction` (`accounting.post` — one balanced journal against `3200`, refuses
 a set that balances by itself, a duplicate opening date, or an opening dated after existing
 journal activity);

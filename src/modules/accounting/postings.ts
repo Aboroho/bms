@@ -540,6 +540,7 @@ export async function postTransferLoss(
 export async function postOwnerMovement(
   tx: TxClient,
   input: {
+    /** Primary key of the `OwnerMovement` row (also the journal's idempotency key). */
     id: string;
     kind: 'INVESTMENT' | 'WITHDRAWAL';
     storeId: string | null;
@@ -556,6 +557,7 @@ export async function postOwnerMovement(
   return postJournal(tx, {
     source: input.kind === 'INVESTMENT' ? 'OWNER_INVESTMENT' : 'OWNER_WITHDRAWAL',
     sourceId: input.id,
+    ownerMovementId: input.id,
     entryDate: input.entryDate,
     description: input.notes ?? (input.kind === 'INVESTMENT' ? 'Owner investment' : 'Owner withdrawal'),
     storeId: input.storeId,
