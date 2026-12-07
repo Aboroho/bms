@@ -160,6 +160,7 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 | Accounting | `/accounting` | Done — month P&L, ledger integrity check, recent postings, periods |
 | Chart of accounts | `/accounting/accounts` | Done — grouped by type, system accounts locked, install/sync standard COA |
 | Journals | `/accounting/journals`, `/[id]`, `/new` | Done — source filters, balanced manual entry, reversal with reason |
+| Opening balances | `/accounting/opening-balances` | Done — balanced opening journal, live equity preview, refuses late or duplicate openings |
 | Periods | `/accounting/periods` | Done — lock / close (one-way) / reopen with reason |
 | Reports | `/reports` | Done — management summary with range + store filter |
 | Sales report | `/reports/sales` | Done — by day/store/channel, revenue, COGS, refunds, margin |
@@ -180,14 +181,15 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 ## 8. Build health
 
 - `npx tsc --noEmit` → **0 errors**
-- `npx next build` → **succeeds**; 66 routes emit (57 pages + 9 API handlers). The
+- `npx next build` → **succeeds**; 67 routes emit (58 pages + 9 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **73 tests, 10 files, all green** (pure logic only — no database).
+- `npm test` → **78 tests, 11 files, all green** (pure logic only — no database).
+- ESLint (`npm run lint`, flat config) → **0 problems**, including the client-boundary rules.
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 76,529 bytes).
 
-Counts at the time of writing: 57 dashboard pages, 9 API route handlers, 13 server-action
+Counts at the time of writing: 58 dashboard pages, 9 API route handlers, 13 server-action
 files, 9 domain modules, 74 Prisma models.
 
 ## 9. Pending work (ordered)
@@ -196,16 +198,21 @@ files, 9 domain modules, 74 Prisma models.
    and built; nothing has executed against a database (stub engines). The first deploy must
    run `prisma migrate deploy`, `npm run db:seed`, then walk one order → delivery → COD
    settlement → return → refund.
-2. **Broader automated tests.** 73 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 78 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
-   settings declaration + wiring, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
+   settings declaration + wiring, opening-balance arithmetic, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
    database — reservations on confirm, hold backfill, settlement idempotency, period lock,
    transfer shortfall posting, production value conservation.
 3. ~~Docs~~ **Done**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,
    STEADFAST_INTEGRATION, DEPLOYMENT_HOSTINGER, BACKUP_AND_RECOVERY, TESTING — all in `docs/`.
    Keep them updated when policy changes; each names the file that enforces the rule it
    documents.
-4. Opening balances UI (accounts can hold opening balances; only `prisma` writes them today).
+4. ~~Opening balances~~ **Done**: `/accounting/opening-balances` posts a balanced
+   `OPENING_BALANCE` journal against `3200 Opening Balance Equity`
+   (`postOpeningBalances`, `postOpeningBalancesAction`). Guarded by: balance-sheet accounts
+   only, one side per account, refuses a self-balancing set, refuses a second opening for the
+   same date, and refuses an opening dated after journal activity already exists. Covered by
+   `tests/unit/opening-balances.test.ts`.
 5. Payroll / employees / cash sessions / owner movements — schema and posting helpers exist,
    no UI.
 6. Exchanges UI (service `createExchange` exists; returns UI covers refunds, not swaps).

@@ -7,7 +7,7 @@ import { runAction, actionOk, type ActionResult } from '@/lib/http/action-result
 import { prisma } from '@/lib/db/prisma';
 import { AppError } from '@/lib/errors/app-error';
 import { recordAudit } from '@/lib/utilities/audit';
-import { postJournal, reverseJournal, validateJournalLines } from '@/modules/accounting/journal-service';
+import { postJournal, postOpeningBalances, reverseJournal, validateJournalLines } from '@/modules/accounting/journal-service';
 import { CHART_OF_ACCOUNTS } from '@/modules/accounting/chart-of-accounts';
 import { toDecimal, roundMoney } from '@/lib/formatting/money';
 
@@ -315,5 +315,82 @@ export async function setPeriodStatusAction(periodId: string, status: 'OPEN' | '
 
     revalidatePath('/accounting/periods');
     return actionOk(undefined, `Period ${status.toLowerCase()}.`);
+  });
+}
+
+/**
+ * Post the opening balances for a new set of books.
+ *
+ * The action is deliberately all-or-nothing: a set that does not balance is refused, a second
+ * opening for the same date is refused, and the resulting journal is idempotent on its source.
+ * Once trading has started the opening figures are history — corrections belong in a manual
+ * journal, never in a rewrite.
+ */
+export async function postOpeningBalancesAction(raw: unknown): Promise<ActionResult<{ entryNumber: string; balancingEquity: string }>> {
+  return runAction(async () => {
+    const session = await requirePermission('accounting.post');
+    const input = z
+      .object({
+        asOfDate: z.string().min(1, 'Choose the opening date'),
+        notes: z.string().trim().max(400).optional().nullable(),
+        storeId: z.string().optional().nullable(),
+        lines: z
+          .array(
+            z.object({
+              accountCode: z.string().trim().min(1, 'Choose an account'),
+              debit: z.string().optional().nullable(),
+              credit: z.string().optional().nullable(),
+            }),
+          )
+          .min(1, 'Enter at least one opening balance'),
+      })
+      .parse(raw);
+
+    const asOfDate = new Date(`${input.asOfDate}T00:00:00.000Z`);
+    if (Number.isNaN(asOfDate.getTime())) throw AppError.validation('Enter a valid opening date.');
+
+    // The safest moment for an opening balance is before any trading date exists in the books.
+    const laterPosting = await prisma.journalEntry.findFirst({
+      where: { entryDate: { gt: asOfDate }, source: { not: 'OPENING_BALANCE' } },
+      select: { entryNumber: true, entryDate: true },
+      orderBy: { entryDate: 'asc' },
+    });
+    if (laterPosting) {
+      throw AppError.conflict(
+        `The books already contain journal ${laterPosting.entryNumber} dated after ${input.asOfDate}. An opening balance must predate all activity — use a manual adjusting journal instead.`,
+      );
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const posted = await postOpeningBalances(tx, {
+        asOfDate,
+        lines: input.lines.map((line) => ({
+          accountCode: line.accountCode,
+          debit: line.debit || 0,
+          credit: line.credit || 0,
+        })),
+        notes: input.notes ?? null,
+        postedById: session.user.id,
+        storeId: input.storeId || null,
+      });
+
+      await recordAudit(tx, session, {
+        action: 'accounting.opening_balances',
+        entityType: 'JournalEntry',
+        entityId: posted.id,
+        storeId: input.storeId || null,
+        summary: `Posted opening balances (${posted.linesWritten} account(s), balancing equity ${posted.balancingEquity.toFixed(2)}) as of ${input.asOfDate}`,
+        metadata: { entryNumber: posted.entryNumber, balancingEquity: posted.balancingEquity.toFixed(2) },
+      });
+      return posted;
+    });
+
+    revalidatePath('/accounting/opening-balances');
+    revalidatePath('/accounting/journals');
+    revalidatePath('/accounting');
+    return actionOk(
+      { entryNumber: result.entryNumber, balancingEquity: result.balancingEquity.toFixed(2) },
+      `Opening balances posted as ${result.entryNumber}.`,
+    );
   });
 }

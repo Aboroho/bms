@@ -114,6 +114,9 @@ must hold (ADMIN holds everything implicitly).
 `syncChartOfAccountsAction`, `saveAccountAction`, `setAccountActiveAction` (`accounting.manage`);
 `postManualJournalAction` (`accounting.post` — validated server-side, not just in the UI);
 `reverseJournalAction` (`accounting.reverse`, reason ≥ 10);
+`postOpeningBalancesAction` (`accounting.post` — one balanced journal against `3200`, refuses
+a set that balances by itself, a duplicate opening date, or an opening dated after existing
+journal activity);
 `createPeriodAction`, `setPeriodStatusAction` (`accounting.periods`).
 
 ### Administration — `admin-actions.ts`
