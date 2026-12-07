@@ -1,0 +1,319 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
+import { requirePermission } from '@/lib/auth/context';
+import { runAction, actionOk, type ActionResult } from '@/lib/http/action-result';
+import { prisma } from '@/lib/db/prisma';
+import { AppError } from '@/lib/errors/app-error';
+import { recordAudit } from '@/lib/utilities/audit';
+import { postJournal, reverseJournal, validateJournalLines } from '@/modules/accounting/journal-service';
+import { CHART_OF_ACCOUNTS } from '@/modules/accounting/chart-of-accounts';
+import { toDecimal, roundMoney } from '@/lib/formatting/money';
+
+const ACCOUNT_TYPES = ['ASSET', 'LIABILITY', 'EQUITY', 'INCOME', 'EXPENSE', 'CONTRA_ASSET', 'CONTRA_INCOME'] as const;
+
+/**
+ * Install (or top up) the standard chart of accounts. Idempotent: existing codes keep their
+ * names and settings, missing codes are created so new posting rules never fail silently.
+ */
+export async function syncChartOfAccountsAction(): Promise<ActionResult<{ created: number; existing: number }>> {
+  return runAction(async () => {
+    const session = await requirePermission('accounting.manage');
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.account.findMany({ select: { code: true } });
+      const known = new Set(existing.map((account) => account.code));
+      let created = 0;
+
+      // Parents must exist before children — the seed list is ordered by design.
+      for (const seed of CHART_OF_ACCOUNTS) {
+        if (known.has(seed.code)) continue;
+        const parent = seed.parentCode
+          ? await tx.account.findUnique({ where: { code: seed.parentCode }, select: { id: true } })
+          : null;
+        await tx.account.create({
+          data: {
+            code: seed.code,
+            name: seed.name,
+            type: seed.type,
+            normalBalance: seed.normalBalance,
+            parentId: parent?.id ?? null,
+            isGroup: seed.isGroup ?? false,
+            isSystem: seed.isSystem ?? false,
+            description: seed.description ?? null,
+          },
+        });
+        created++;
+      }
+
+      await recordAudit(tx, session, {
+        action: 'accounting.chart_sync',
+        entityType: 'Account',
+        entityId: null,
+        summary: `Chart of accounts synchronised: ${created} account(s) created, ${known.size} already present`,
+        metadata: { created, existing: known.size },
+      });
+      return { created, existing: known.size };
+    });
+
+    revalidatePath('/accounting');
+    revalidatePath('/accounting/accounts');
+    return actionOk(result, result.created ? `Added ${result.created} account(s).` : 'The chart of accounts was already complete.');
+  });
+}
+
+export async function saveAccountAction(raw: unknown): Promise<ActionResult<{ accountId: string }>> {
+  return runAction(async () => {
+    const session = await requirePermission('accounting.manage');
+    const input = z
+      .object({
+        id: z.string().optional().nullable(),
+        code: z
+          .string()
+          .trim()
+          .regex(/^\d{4,6}$/, 'Use a numeric code of 4–6 digits (e.g. 5410)'),
+        name: z.string().trim().min(2, 'Enter an account name').max(160),
+        type: z.enum(ACCOUNT_TYPES),
+        parentId: z.string().optional().nullable(),
+        normalBalance: z.enum(['DEBIT', 'CREDIT']).optional(),
+        description: z.string().trim().max(400).optional().nullable(),
+      })
+      .parse(raw);
+
+    const normalBalance = input.normalBalance ?? (['LIABILITY', 'EQUITY', 'INCOME', 'CONTRA_ASSET'].includes(input.type) ? 'CREDIT' : 'DEBIT');
+
+    const accountId = await prisma.$transaction(async (tx) => {
+      if (input.id) {
+        const existing = await tx.account.findUnique({ where: { id: input.id } });
+        if (!existing) throw AppError.notFound('Account not found.');
+        if (existing.isSystem && existing.type !== input.type) {
+          throw AppError.conflict('This is a system account — its type drives postings and cannot be changed.');
+        }
+        await tx.account.update({
+          where: { id: existing.id },
+          data: {
+            name: input.name,
+            type: existing.isSystem ? existing.type : input.type,
+            normalBalance: existing.isSystem ? existing.normalBalance : normalBalance,
+            parentId: input.parentId || null,
+            description: input.description || null,
+          },
+        });
+        await recordAudit(tx, session, {
+          action: 'accounting.account_update',
+          entityType: 'Account',
+          entityId: existing.id,
+          summary: `Updated account ${existing.code} — ${input.name}`,
+        });
+        return existing.id;
+      }
+
+      const duplicate = await tx.account.findUnique({ where: { code: input.code } });
+      if (duplicate) throw AppError.conflict(`Account code ${input.code} is already in use (${duplicate.name}).`);
+
+      const created = await tx.account.create({
+        data: {
+          code: input.code,
+          name: input.name,
+          type: input.type,
+          normalBalance,
+          parentId: input.parentId || null,
+          description: input.description || null,
+        },
+      });
+      await recordAudit(tx, session, {
+        action: 'accounting.account_create',
+        entityType: 'Account',
+        entityId: created.id,
+        summary: `Created account ${created.code} — ${created.name}`,
+      });
+      return created.id;
+    });
+
+    revalidatePath('/accounting/accounts');
+    return actionOk({ accountId }, input.id ? 'Account updated.' : 'Account created.');
+  });
+}
+
+export async function setAccountActiveAction(accountId: string, isActive: boolean): Promise<ActionResult> {
+  return runAction(async () => {
+    const session = await requirePermission('accounting.manage');
+    await prisma.$transaction(async (tx) => {
+      const account = await tx.account.findUnique({ where: { id: accountId } });
+      if (!account) throw AppError.notFound('Account not found.');
+      if (account.isSystem && !isActive) throw AppError.conflict('System accounts are required by the posting rules and cannot be deactivated.');
+      await tx.account.update({ where: { id: account.id }, data: { isActive } });
+      await recordAudit(tx, session, {
+        action: isActive ? 'accounting.account_activate' : 'accounting.account_deactivate',
+        entityType: 'Account',
+        entityId: account.id,
+        summary: `${isActive ? 'Activated' : 'Deactivated'} account ${account.code} — ${account.name}`,
+      });
+    });
+    revalidatePath('/accounting/accounts');
+    return actionOk(undefined, isActive ? 'Account activated.' : 'Account deactivated — it will be rejected by new postings.');
+  });
+}
+
+/** Post a manual (adjusting) journal. Both sides must balance to the paisa. */
+export async function postManualJournalAction(raw: unknown): Promise<ActionResult<{ entryNumber: string }>> {
+  return runAction(async () => {
+    const session = await requirePermission('accounting.post');
+    const input = z
+      .object({
+        entryDate: z.string().optional().nullable(),
+        description: z.string().trim().min(5, 'Describe what this entry is for').max(400),
+        storeId: z.string().optional().nullable(),
+        lines: z
+          .array(
+            z.object({
+              accountCode: z.string().trim().min(1, 'Choose an account'),
+              debit: z.string().optional().nullable(),
+              credit: z.string().optional().nullable(),
+              description: z.string().trim().max(200).optional().nullable(),
+            }),
+          )
+          .min(2, 'A journal needs at least two lines'),
+      })
+      .parse(raw);
+
+    const lines = input.lines
+      .map((line) => ({
+        accountCode: line.accountCode,
+        debit: toDecimal(line.debit || 0),
+        credit: toDecimal(line.credit || 0),
+        description: line.description ?? undefined,
+      }))
+      .filter((line) => !line.debit.isZero() || !line.credit.isZero());
+
+    if (lines.length < 2) throw AppError.validation('Enter an amount on at least two lines.');
+    const { totalDebit, totalCredit } = validateJournalLines(lines);
+    if (!roundMoney(totalDebit).equals(roundMoney(totalCredit))) {
+      throw AppError.validation(`Entry is out of balance: debits ${totalDebit.toFixed(2)} vs credits ${totalCredit.toFixed(2)}.`);
+    }
+
+    const entryDate = input.entryDate ? new Date(input.entryDate) : new Date();
+    if (Number.isNaN(entryDate.getTime())) throw AppError.validation('Enter a valid entry date.');
+
+    const result = await prisma.$transaction(async (tx) => {
+      const posted = await postJournal(tx, {
+        source: 'MANUAL',
+        entryDate,
+        description: input.description,
+        storeId: input.storeId || null,
+        postedById: session.user.id,
+        lines,
+      });
+      await recordAudit(tx, session, {
+        action: 'accounting.journal_post',
+        entityType: 'JournalEntry',
+        entityId: posted.id,
+        storeId: input.storeId || null,
+        summary: `Posted manual journal ${posted.entryNumber} — ${input.description}`,
+        metadata: { totalDebit: totalDebit.toFixed(2), lines: lines.length },
+      });
+      return posted;
+    });
+
+    revalidatePath('/accounting/journals');
+    return actionOk({ entryNumber: result.entryNumber }, `Journal ${result.entryNumber} posted.`);
+  });
+}
+
+export async function reverseJournalAction(journalEntryId: string, reason: string): Promise<ActionResult<{ entryNumber: string }>> {
+  return runAction(async () => {
+    const session = await requirePermission('accounting.reverse');
+    if (reason.trim().length < 10) throw AppError.validation('A reversal reason of at least 10 characters is required.');
+
+    const result = await prisma.$transaction(async (tx) => {
+      const reversal = await reverseJournal(tx, journalEntryId, reason, session.user.id);
+      await recordAudit(tx, session, {
+        action: 'accounting.journal_reverse',
+        entityType: 'JournalEntry',
+        entityId: journalEntryId,
+        summary: `Reversed journal with ${reversal.entryNumber}: ${reason}`,
+      });
+      return reversal;
+    });
+
+    revalidatePath('/accounting/journals');
+    revalidatePath(`/accounting/journals/${journalEntryId}`);
+    return actionOk({ entryNumber: result.entryNumber }, `Reversal ${result.entryNumber} posted.`);
+  });
+}
+
+export async function createPeriodAction(raw: unknown): Promise<ActionResult<{ periodId: string }>> {
+  return runAction(async () => {
+    const session = await requirePermission('accounting.periods');
+    const input = z
+      .object({
+        name: z.string().trim().min(3, 'Name the period, e.g. December 2026').max(40),
+        startDate: z.string().min(1, 'Choose a start date'),
+        endDate: z.string().min(1, 'Choose an end date'),
+      })
+      .parse(raw);
+
+    const startDate = new Date(`${input.startDate}T00:00:00.000Z`);
+    const endDate = new Date(`${input.endDate}T23:59:59.999Z`);
+    if (endDate <= startDate) throw AppError.validation('The end date must be after the start date.');
+
+    const periodId = await prisma.$transaction(async (tx) => {
+      const overlap = await tx.accountingPeriod.findFirst({
+        where: { OR: [{ startDate: { lte: endDate }, endDate: { gte: startDate } }] },
+      });
+      if (overlap) throw AppError.conflict(`These dates overlap "${overlap.name}". Periods must not overlap — journals would be controlled twice.`);
+
+      const period = await tx.accountingPeriod.create({ data: { name: input.name, startDate, endDate, status: 'OPEN' } });
+      await recordAudit(tx, session, {
+        action: 'accounting.period_create',
+        entityType: 'AccountingPeriod',
+        entityId: period.id,
+        summary: `Created accounting period ${period.name}`,
+      });
+      return period.id;
+    });
+
+    revalidatePath('/accounting/periods');
+    return actionOk({ periodId }, 'Period created.');
+  });
+}
+
+export async function setPeriodStatusAction(periodId: string, status: 'OPEN' | 'LOCKED' | 'CLOSED', reason?: string): Promise<ActionResult> {
+  return runAction(async () => {
+    const session = await requirePermission('accounting.periods');
+    if (status !== 'OPEN' && (!reason || reason.trim().length < 10)) {
+      throw AppError.validation('Explain why the period is being locked or closed (10+ characters).');
+    }
+
+    await prisma.$transaction(async (tx) => {
+      const period = await tx.accountingPeriod.findUnique({ where: { id: periodId } });
+      if (!period) throw AppError.notFound('Period not found.');
+      if (period.status === 'CLOSED' && status !== 'CLOSED') {
+        throw AppError.conflict('A closed period cannot be reopened — create a new period and post an adjusting entry there.');
+      }
+
+      await tx.accountingPeriod.update({
+        where: { id: period.id },
+        data: {
+          status,
+          lockedAt: status === 'LOCKED' ? new Date() : period.lockedAt,
+          lockedById: status === 'LOCKED' ? session.user.id : period.lockedById,
+          closedAt: status === 'CLOSED' ? new Date() : period.closedAt,
+          reopenedAt: status === 'OPEN' ? new Date() : period.reopenedAt,
+          reopenedById: status === 'OPEN' ? session.user.id : period.reopenedById,
+          reopenReason: status === 'OPEN' ? (reason ?? null) : period.reopenReason,
+        },
+      });
+
+      await recordAudit(tx, session, {
+        action: `accounting.period_${status.toLowerCase()}`,
+        entityType: 'AccountingPeriod',
+        entityId: period.id,
+        summary: `Period ${period.name}: ${period.status} → ${status}${reason ? ` — ${reason}` : ''}`,
+      });
+    });
+
+    revalidatePath('/accounting/periods');
+    return actionOk(undefined, `Period ${status.toLowerCase()}.`);
+  });
+}
