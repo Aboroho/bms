@@ -184,7 +184,7 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 - `npx next build` → **succeeds**; 72 routes emit (60 pages + 12 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **122 tests, 16 files, all green** (no database; posting functions
+- `npm test` → **128 tests, 16 files, all green** (no database; posting functions
   are exercised with `postJournal` mocked at a single seam).
 - ESLint (`npm run lint`, flat config) → **0 problems**, including the client-boundary rules.
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
@@ -207,13 +207,14 @@ files, 11 domain modules, 75 Prisma models.
      (`docs/BUSINESS_RULES.md` §9).
    - The service-level integration tier (real database, transaction rollback per test) is still
      unwritten; `docs/TESTING.md` §4 lists the exact scenarios it must cover.
-2. **Broader automated tests.** 122 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 128 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
    settings declaration + wiring, opening-balance arithmetic, backorder queue selection, owner
    capital direction, payroll accrual/payment direction and net-pay arithmetic, the real posting
    engine (delivery, purchase receipt, courier settlement including its non-reconciling guard,
-   stock adjustments — every entry asserted balanced), CSV export escaping and formula
-   injection, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
+   stock adjustments, sales returns with damaged-goods split, refunds per payment method — every
+   entry asserted balanced), CSV export escaping and formula injection, error mapping and
+   navigation. Still missing: service-level tests with a real (or containerised)
    database — reservations on confirm, hold backfill, settlement idempotency, period lock,
    transfer shortfall posting, production value conservation.
 3. ~~Docs~~ **Done**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,

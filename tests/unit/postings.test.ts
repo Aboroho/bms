@@ -259,3 +259,63 @@ describe('every posting stays balanced', () => {
     }
   });
 });
+
+describe('sales returns and refunds', () => {
+  const base = {
+    returnId: 'r1',
+    reference: 'RTN-0001',
+    orderNumber: 'ORD-0001',
+    storeId: 's1',
+    entryDate: new Date('2026-12-06'),
+  };
+
+  it('reverses revenue and restores saleable stock at cost', async () => {
+    await postings.postSalesReturn(tx, { ...base, refundableAmount: '1000', restockCost: '600', damagedCost: '0', alreadyPaid: false });
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(amountOf(lineOf(entry, ACC.SALES_RETURNS).debit).toFixed(2)).toBe('1000.00');
+    // Not yet disbursed → a liability, never cash.
+    expect(amountOf(lineOf(entry, ACC.REFUNDS_PAYABLE).credit).toFixed(2)).toBe('1000.00');
+    expect(entry.lines.some((line) => line.accountCode === ACC.CASH)).toBe(false);
+    expect(amountOf(lineOf(entry, ACC.INVENTORY).debit).toFixed(2)).toBe('600.00');
+    expect(amountOf(lineOf(entry, ACC.COGS).credit).toFixed(2)).toBe('600.00');
+  });
+
+  it('puts a damaged return into the damaged-cost account, not back into saleable stock', async () => {
+    await postings.postSalesReturn(tx, { ...base, refundableAmount: '1000', restockCost: '0', damagedCost: '600', alreadyPaid: true });
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(amountOf(lineOf(entry, ACC.COGS_DAMAGED).debit).toFixed(2)).toBe('600.00');
+    expect(entry.lines.some((line) => line.accountCode === ACC.INVENTORY)).toBe(false);
+    expect(amountOf(lineOf(entry, ACC.CASH).credit).toFixed(2)).toBe('1000.00');
+  });
+
+  it('splits restocked and damaged value in one entry without losing a paisa', async () => {
+    await postings.postSalesReturn(tx, { ...base, refundableAmount: '1500', restockCost: '400', damagedCost: '200', alreadyPaid: false });
+    assertBalanced(captured[0]);
+    const cogsCredits = captured[0].lines
+      .filter((line) => line.accountCode === ACC.COGS)
+      .reduce((sum, line) => sum.plus(amountOf(line.credit)), new Decimal(0));
+    expect(cogsCredits.toFixed(2)).toBe('600.00');
+  });
+
+  it('posts nothing for a return with no value and no stock', async () => {
+    const result = await postings.postSalesReturn(tx, { ...base, refundableAmount: '0', restockCost: '0', damagedCost: '0', alreadyPaid: false });
+    expect(result).toBeNull();
+  });
+
+  it('a refund clears the payable and credits the method the customer was paid by', async () => {
+    await postings.postRefund(tx, { refundId: 'rf1', reference: 'REF-0001', storeId: 's1', entryDate: new Date(), amount: '1000', method: 'BKASH' });
+    const [entry] = captured;
+    assertBalanced(entry);
+    expect(amountOf(lineOf(entry, ACC.REFUNDS_PAYABLE).debit).toFixed(2)).toBe('1000.00');
+    expect(amountOf(lineOf(entry, ACC.BKASH).credit).toFixed(2)).toBe('1000.00');
+  });
+
+  it('refunding cash never credits the bKash wallet account', async () => {
+    await postings.postRefund(tx, { refundId: 'rf2', reference: 'REF-0002', storeId: 's1', entryDate: new Date(), amount: '500', method: 'CASH' });
+    const [entry] = captured;
+    expect(amountOf(lineOf(entry, ACC.CASH).credit).toFixed(2)).toBe('500.00');
+    expect(entry.lines.some((line) => line.accountCode === ACC.BKASH)).toBe(false);
+  });
+});
