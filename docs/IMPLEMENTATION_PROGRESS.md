@@ -180,14 +180,14 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 ## 8. Build health
 
 - `npx tsc --noEmit` → **0 errors**
-- `npx next build` → **succeeds**; 60 routes emit (55 pages + 8 API handlers). The
+- `npx next build` → **succeeds**; 66 routes emit (57 pages + 9 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
 - `npm test` → **64 tests, 8 files, all green** (pure logic only — no database).
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 76,529 bytes).
 
-Counts at the time of writing: 55 dashboard pages, 8 API route handlers, 13 server-action
+Counts at the time of writing: 57 dashboard pages, 9 API route handlers, 13 server-action
 files, 9 domain modules, 74 Prisma models.
 
 ## 9. Pending work (ordered)
