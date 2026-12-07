@@ -15,7 +15,7 @@ import {
   withDeadlockRetry,
 } from '@/modules/inventory/inventory-service';
 import { postDeliveryRecognition } from '@/modules/accounting/postings';
-import { priceOrder, type PricingInput } from './order-pricing';
+import { priceOrder } from './order-pricing';
 import {
   assertTransition,
   isDispatchable,

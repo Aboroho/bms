@@ -1,20 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import {
-  ArrowLeft,
-  Building2,
-  CalendarClock,
-  CreditCard,
-  Package,
-  Phone,
-  MapPin,
-  Truck,
-  User,
-  History,
-  BookOpen,
-  Undo2,
-} from 'lucide-react';
+import { ArrowLeft, CreditCard, Package, Phone, MapPin, Truck, User, History, Undo2 } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { Money, Qty } from '@/components/shared/money';
 import { StatusBadge, Badge } from '@/components/ui/badge';

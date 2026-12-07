@@ -17,7 +17,6 @@ import {
 import { Input, Select, Textarea } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Alert } from '@/components/ui/alert';
-import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import {
   approveReturnAction,
   receiveReturnAction,
@@ -40,7 +39,7 @@ interface ReturnItem {
 export function ReturnActions({
   returnId,
   orderId,
-  status,
+  status: _status,
   refundableAmount,
   alreadyRefunded,
   paidTotal,

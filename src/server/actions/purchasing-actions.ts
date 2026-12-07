@@ -173,7 +173,7 @@ const supplierSchema = z.object({
 
 export async function saveSupplierAction(raw: unknown): Promise<ActionResult<{ supplierId: string }>> {
   return runAction(async () => {
-    const session = await requirePermission('suppliers.manage');
+    await requirePermission('suppliers.manage');
     const input = supplierSchema.parse(raw);
     const data = {
       name: input.name,

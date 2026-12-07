@@ -21,7 +21,7 @@ export function NewPurchaseForm({
   stores,
   suppliers,
   defaultStoreId,
-  canSeeCost,
+  canSeeCost: _canSeeCost,
 }: {
   stores: Array<{ id: string; name: string; code: string }>;
   suppliers: Array<{ id: string; name: string; code: string }>;

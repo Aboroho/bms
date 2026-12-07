@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { requirePermission } from '@/lib/auth/context';
 import { runAction, actionOk, type ActionResult } from '@/lib/http/action-result';
-import { createProduct, updateProduct, archiveProduct, upsertCategory, upsertBrand, productInputSchema, categoryInputSchema, brandInputSchema } from '@/modules/products/product-service';
+import { createProduct, updateProduct, archiveProduct, upsertCategory, upsertBrand, productInputSchema, brandInputSchema } from '@/modules/products/product-service';
 import { uploadImage, registerExternalImage } from '@/modules/media/storage';
 import { prisma } from '@/lib/db/prisma';
 import { AppError } from '@/lib/errors/app-error';
@@ -144,7 +144,7 @@ export async function uploadProductImageAction(formData: FormData): Promise<Acti
 
 export async function registerExternalImageAction(url: string): Promise<ActionResult<{ mediaId: string; url: string }>> {
   return runAction(async () => {
-    const session = await requirePermission('products.media');
+    await requirePermission('products.media');
     const result = await registerExternalImage({ url });
     return actionOk({ mediaId: result.mediaId, url: result.url }, 'Image linked.');
   });

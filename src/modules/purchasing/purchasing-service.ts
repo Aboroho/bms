@@ -1,5 +1,4 @@
 import 'server-only';
-import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/prisma';
 import { Decimal, roundMoney, roundQty, toDecimal } from '@/lib/formatting/money';
 import { AppError } from '@/lib/errors/app-error';

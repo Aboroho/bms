@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { z } from 'zod';
 import { requireAuth, hasPermission, assertStoreAccess } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { fail } from '@/lib/http/api';

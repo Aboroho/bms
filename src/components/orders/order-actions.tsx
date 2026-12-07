@@ -255,7 +255,7 @@ function OverrideDialog({
   onChangeStatus: (status: string) => void;
   selected: string | null;
 }) {
-  const [reason, setReason] = useState('');
+  const [reason, _setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   return (
     <ConfirmDialog

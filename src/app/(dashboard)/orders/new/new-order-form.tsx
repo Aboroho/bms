@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { useForm, Controller } from 'react-hook-form';
+import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import { AlertCircle, Check, ShoppingBag, UserPlus } from 'lucide-react';
@@ -48,7 +48,7 @@ const EMPTY: OrderFormValues = {
   confirmImmediately: true,
 };
 
-export function NewOrderForm({ stores, channels, paymentMethods, defaultStoreId, canDiscount, canCreateCustomer }: Props) {
+export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, canCreateCustomer }: Props) {
   const router = useRouter();
   const [lines, setLines] = useState<PickerLine[]>([]);
   const [customer, setCustomer] = useState<SelectedCustomer | null>(null);
@@ -60,7 +60,6 @@ export function NewOrderForm({ stores, channels, paymentMethods, defaultStoreId,
     handleSubmit,
     watch,
     setValue,
-    control,
     formState: { errors, isSubmitting },
   } = useForm<OrderFormValues>({
     resolver: zodResolver(orderFormSchema),

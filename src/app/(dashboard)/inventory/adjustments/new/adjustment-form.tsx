@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { ArrowDownCircle, ArrowUpCircle, Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input, Select, Textarea } from '@/components/ui/input';
+import { Select, Textarea } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Alert } from '@/components/ui/alert';
 import { StockLineEditor, type StockLine } from '@/components/forms/stock-line-editor';

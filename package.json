@@ -10,7 +10,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint src --max-warnings=0",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -23,7 +23,7 @@
     "db:format": "prisma format",
     "verify:schema-sql": "node scripts/verify-schema-sql.mjs",
     "db:generate:sandbox": "node scripts/sandbox-prisma-generate.mjs",
-    "verify:all": "node scripts/verify-schema-sql.mjs && npm run typecheck && npm test"
+    "verify:all": "node scripts/verify-schema-sql.mjs && npm run lint && npm run typecheck && npm test"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

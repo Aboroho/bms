@@ -81,7 +81,7 @@ async function heldOrderJob(ctx: JobContext) {
 }
 
 /** Housekeeping: expire sessions, idempotency keys and stale job locks. */
-async function maintenanceJob(ctx: JobContext) {
+async function maintenanceJob(_ctx: JobContext) {
   const now = new Date();
   const [sessions, keys, locks] = await Promise.all([
     prisma.session.updateMany({

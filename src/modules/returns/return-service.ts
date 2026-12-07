@@ -245,7 +245,6 @@ export async function inspectReturn(session: ActiveSession, input: InspectionInp
           restockValue = restockValue.plus(res.inventoryValue.isZero() ? roundMoney(goodQty.times(costPerUnit)) : roundMoney(goodQty.times(costPerUnit)));
         }
         if (damagedQty.greaterThan(0)) {
-          const { adjustStock } = await import('@/modules/inventory/inventory-service');
           // Damaged units never enter saleable stock; they are booked straight into the
           // damaged bin, preserving the original cost basis for the write-off.
           await tx.inventoryBalance.upsert({

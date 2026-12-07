@@ -225,11 +225,9 @@ function variantCreateData(variant: z.infer<typeof variantInput>, index: number)
 
 function validateVariantUniqueness(input: z.infer<typeof productInputSchema>) {
   const seen = new Set<string>();
-  let baseVariantCount = 0;
   for (const variant of input.variants) {
     if (seen.has(variant.sku)) throw AppError.validation(`Duplicate variant SKU "${variant.sku}".`);
     seen.add(variant.sku);
-    if (variant.sku === input.sku) baseVariantCount++;
   }
   if (seen.has(input.sku) && input.variants.length > 1) {
     // Allowed only when a single variant mirrors the product SKU.

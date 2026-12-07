@@ -1,11 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, Package, Plus, Search, Trash2 } from 'lucide-react';
+import { Loader2, Package, Search, Trash2 } from 'lucide-react';
 import { Input, Select } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { formatMoney, formatQty } from '@/lib/formatting/money';
-import { cn } from '@/lib/utilities/cn';
 
 export interface StockLine {
   variantId: string;
@@ -71,7 +70,7 @@ export function StockLineEditor({
         const payload = await response.json();
         if (response.ok) {
           setResults(
-            (payload.data ?? []).map((row: any) => ({
+            (payload.data ?? []).map((row: Record<string, string | number | null | undefined>) => ({
               variantId: row.variantId,
               productName: row.productName,
               sku: row.sku,

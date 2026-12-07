@@ -1,3 +1,4 @@
+import 'server-only';
 import { PageHeader } from '@/components/shared/page-header';
 import { ReportRange } from '@/components/reports/report-range';
 import { requireAuth } from '@/lib/auth/context';

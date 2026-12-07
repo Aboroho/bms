@@ -1,12 +1,11 @@
 import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/prisma';
-import { Decimal, roundMoney, toDecimal } from '@/lib/formatting/money';
+import { Decimal, roundMoney } from '@/lib/formatting/money';
 import { AppError } from '@/lib/errors/app-error';
 import { logger } from '@/lib/logging/logger';
 import { recordAudit } from '@/lib/utilities/audit';
 import { notifyRole } from '@/lib/utilities/notifications';
-import { nextDocumentNumber } from '@/lib/utilities/documents';
 import type { ActiveSession } from '@/lib/auth/session';
 import { postCourierSettlement } from '@/modules/accounting/postings';
 import { getSteadfastClient, isSteadfastConfigured, pick, toNumber } from '@/server/integrations/steadfast/adapter';
@@ -32,8 +31,6 @@ import { getSteadfastClient, isSteadfastConfigured, pick, toNumber } from '@/ser
  *    invoice/order number. Ambiguous or unmatched lines are NEVER guessed: they are
  *    flagged UNMATCHED and the payment moves to NEEDS_REVIEW for a human decision.
  */
-
-type Db = Prisma.TransactionClient;
 
 interface ProviderLine {
   trackingCode: string | null;

@@ -44,7 +44,7 @@ export function ProductPicker({
   value,
   onChange,
   error,
-  onAddFee,
+  onAddFee: _onAddFee,
 }: {
   storeId: string;
   value: PickerLine[];

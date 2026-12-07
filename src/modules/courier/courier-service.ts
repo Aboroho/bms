@@ -1,23 +1,15 @@
 import 'server-only';
 import { Prisma } from '@prisma/client';
-import { prisma, type TxClient } from '@/lib/db/prisma';
-import { Decimal, roundMoney, toDecimal } from '@/lib/formatting/money';
+import { prisma } from '@/lib/db/prisma';
+import { roundMoney } from '@/lib/formatting/money';
 import { AppError } from '@/lib/errors/app-error';
 import { logger } from '@/lib/logging/logger';
 import { recordAudit } from '@/lib/utilities/audit';
 import { notifyRole } from '@/lib/utilities/notifications';
 import type { ActiveSession } from '@/lib/auth/session';
-import { dispatchOrder } from '@/modules/orders/order-service';
 import { markDelivered } from '@/modules/orders/order-service';
-import {
-  getSteadfastClient,
-  isSteadfastConfigured,
-  normalizeCourierStatus,
-  pick,
-  toNumber,
-  type CreateOrderPayload,
-} from '@/server/integrations/steadfast/adapter';
-import { releaseHeldOnDelivery, receiveCourierReturn } from '@/modules/inventory/inventory-service';
+import { getSteadfastClient, isSteadfastConfigured, normalizeCourierStatus, pick, type CreateOrderPayload } from '@/server/integrations/steadfast/adapter';
+import { receiveCourierReturn } from '@/modules/inventory/inventory-service';
 
 /**
  * Courier orchestration.

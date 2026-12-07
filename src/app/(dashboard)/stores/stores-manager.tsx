@@ -45,7 +45,7 @@ function EditButton({ store }: { store: StoreRow }) {
   );
 }
 
-function Toolbar({ canManage, stores }: { canManage: boolean; stores: StoreRow[] }) {
+function Toolbar({ canManage, stores: _stores }: { canManage: boolean; stores: StoreRow[] }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<StoreRow | null>(null);
