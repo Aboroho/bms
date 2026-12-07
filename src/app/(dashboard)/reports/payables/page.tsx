@@ -6,15 +6,17 @@ import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { PageHeader } from '@/components/shared/page-header';
-import { requireAuth } from '@/lib/auth/context';
+import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { ExportButton } from '@/components/reports/export-button';
 import { supplierPayables } from '@/modules/reports/report-service';
 
 export const metadata: Metadata = { title: 'Supplier payables' };
 export const dynamic = 'force-dynamic';
 
 export default async function PayablesPage() {
-  await requireAuth();
+  const session = await requireAuth();
   const report = await supplierPayables();
+  const canExport = hasPermission(session, 'reports.export');
 
   return (
     <div className="space-y-4">
@@ -22,6 +24,7 @@ export default async function PayablesPage() {
         title="Supplier payables"
         description="Outstanding balances including opening balances carried into the system."
         breadcrumbs={[{ label: 'Reports', href: '/reports' }, { label: 'Payables' }]}
+        actions={canExport ? <ExportButton href="/api/export/payables" /> : undefined}
       />
 
       <Card>

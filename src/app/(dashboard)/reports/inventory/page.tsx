@@ -6,6 +6,7 @@ import { Alert } from '@/components/ui/alert';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ReportPageHeader, prepareReport } from '@/components/reports/report-shell';
+import { hasPermission } from '@/lib/auth/context';
 import { inventoryValuation } from '@/modules/reports/report-service';
 
 export const metadata: Metadata = { title: 'Inventory valuation' };
@@ -27,6 +28,8 @@ export default async function InventoryReportPage({
         description="Stock valued at the store's weighted-average cost, cross-checked against the 1200 Inventory ledger account."
         breadcrumbs={[{ label: 'Reports', href: '/reports' }, { label: 'Inventory' }]}
         range={{ from: range.fromValue, to: range.toValue, storeId: range.storeId, stores: range.stores }}
+        exportHref="/api/export/inventory"
+        canExport={hasPermission(range.session, 'reports.export')}
       />
 
       <div className="grid gap-3 sm:grid-cols-4">

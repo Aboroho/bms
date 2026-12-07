@@ -27,6 +27,8 @@ type ActionResult<T> =
 | POST | `/api/notifications/read-all` | session | marks the caller's notifications read |
 | GET | `/api/orders/:id/returnable` | `returns.manage` | order lines with `deliveredQuantity`, `alreadyReturned`, `returnableQuantity`, `unitPrice` |
 | GET | `/api/export/sales` | `reports.export` | sales CSV: `?from=&to=&storeId=`; order-level rows with recognised sales, COGS, gross profit, delivery and refunds. 20,000-row cap, audited on every download |
+| GET | `/api/export/inventory` | `reports.export` | stock valuation CSV: WAC, on-hand/reserved/damaged, plus the 1200 ledger cross-check printed as a footer (including the difference when it does not reconcile) |
+| GET | `/api/export/payables` | `reports.export` | supplier payables CSV: billed, paid, purchase outstanding, opening balance, total |
 | POST | `/api/jobs/:job` | `CRON_SECRET` | runs a registered job. `Authorization: Bearer <secret>`, `x-cron-secret`, or `?secret=` |
 | GET | `/api/jobs/:job` | `CRON_SECRET` | returns the job's label and schedule without running it |
 

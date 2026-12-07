@@ -125,7 +125,7 @@ Every route in the sidebar exists and is functional:
 | Finance | accounting (COA, journals, periods), reports (P&L, balance sheet, ledger, valuation, payables, COD ageing) |
 | Administration | stores, users, roles & permissions, audit trail, background jobs, settings, notifications, account |
 
-Numbers, not adjectives: **58 pages, 10 API handlers, 13 server-action files, 74 models,
+Numbers, not adjectives: **58 pages, 12 API handlers, 13 server-action files, 74 models,
 94 passing unit tests, `tsc` clean, `next build` clean.**
 
 Deliberately **not** built yet (see `docs/IMPLEMENTATION_PROGRESS.md` §9): payroll UI, cash

@@ -181,7 +181,7 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 ## 8. Build health
 
 - `npx tsc --noEmit` → **0 errors**
-- `npx next build` → **succeeds**; 68 routes emit (58 pages + 10 API handlers). The
+- `npx next build` → **succeeds**; 70 routes emit (58 pages + 12 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
 - `npm test` → **94 tests, 13 files, all green** (pure logic only — no database).
@@ -189,7 +189,7 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 76,529 bytes).
 
-Counts at the time of writing: 58 dashboard pages, 10 API route handlers, 13 server-action
+Counts at the time of writing: 58 dashboard pages, 12 API route handlers, 13 server-action
 files, 9 domain modules, 74 Prisma models.
 
 ## 9. Pending work (ordered)
@@ -222,9 +222,12 @@ files, 9 domain modules, 74 Prisma models.
    - `GET /api/export/sales` (`reports.export`): order-level rows, 20,000-row cap, every
      download audited (`report.export.sales`), UTF-8 BOM for Excel, CRLF line endings, formula
      injection neutralised (`src/lib/export/csv.ts`, `tests/unit/csv-export.test.ts`).
-   - Not yet written: inventory, COGS/financials, payables, COD settlement and ledger exports;
-     no PDF output at all (a PDF would need a headless browser, which shared hosting cannot run —
-     CSV plus the browser's print-to-PDF is the honest answer on this platform).
+   - `GET /api/export/inventory` (`reports.export`): valuation rows plus the ledger cross-check
+     as footer rows — the difference is printed even when it is non-zero.
+   - `GET /api/export/payables` (`reports.export`): per-supplier outstanding including openings.
+   - Not yet written: COGS/financials, COD settlement, expense and ledger exports; no PDF output
+     at all (a PDF would need a headless browser, which shared hosting cannot run — CSV plus the
+     browser's print-to-PDF is the honest answer on this platform).
 8. ~~Settings wiring~~ **Done** — every policy setting is read by the module that enforces it,
    and `tests/unit/settings-wiring.test.ts` fails the build if a declared key loses its reader:
 
