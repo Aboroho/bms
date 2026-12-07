@@ -38,6 +38,14 @@ export function toActionFailure(error: unknown): ActionResult<never> {
     );
   }
 
+  // Database unreachable / driver missing: be honest about it, and confirm nothing was saved.
+  if (
+    error instanceof Prisma.PrismaClientInitializationError ||
+    (error instanceof Error && /PrismaClientInitializationError|Can't reach database server|ECONNREFUSED|ETIMEDOUT/.test(error.message))
+  ) {
+    return actionFail('The database is not reachable right now. Nothing was saved — please retry in a moment.');
+  }
+
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
     if (error.code === 'P2002') {
       const target = error.meta?.target;

@@ -37,6 +37,27 @@ export function fail(error: unknown, context?: { route?: string; userId?: string
     );
   }
 
+  // The database is unreachable or its driver cannot load. That is not the caller's fault and
+  // it is not a code bug to hide behind "unexpected": say so, and log it for the operator.
+  if (
+    error instanceof Prisma.PrismaClientInitializationError ||
+    (error instanceof Error && /PrismaClientInitializationError|Can't reach database server|ECONNREFUSED|ETIMEDOUT/.test(error.message))
+  ) {
+    logger.error('api.database_unavailable', {
+      route: context?.route,
+      message: error instanceof Error ? error.message.slice(0, 300) : 'unknown',
+    });
+    return NextResponse.json(
+      {
+        error: {
+          code: 'DATABASE_UNAVAILABLE',
+          message: 'The database is not reachable right now. Nothing was saved — please retry in a moment.',
+        },
+      },
+      { status: 503 },
+    );
+  }
+
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
     if (error.code === 'P2002') {
       const target = (error.meta?.target as string[] | string | undefined) ?? 'value';

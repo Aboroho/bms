@@ -183,7 +183,7 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 - `npx next build` → **succeeds**; 66 routes emit (57 pages + 9 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **64 tests, 8 files, all green** (pure logic only — no database).
+- `npm test` → **71 tests, 9 files, all green** (pure logic only — no database).
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 76,529 bytes).
 
