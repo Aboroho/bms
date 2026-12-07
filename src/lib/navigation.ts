@@ -22,6 +22,7 @@ import {
   Layers,
   BookOpenCheck,
   SlidersHorizontal,
+  Workflow,
   type LucideIcon,
 } from 'lucide-react';
 import type { PermissionCode } from '@/lib/permissions/catalogue';
@@ -101,6 +102,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Stores', href: '/stores', icon: Building2, permission: 'stores.view' },
       { label: 'Staff & Roles', href: '/users', icon: UserCog, permission: 'users.view' },
       { label: 'Audit Trail', href: '/audit', icon: History, permission: 'audit.view' },
+      { label: 'Background Jobs', href: '/jobs', icon: Workflow, permission: 'jobs.view' },
       { label: 'Settings', href: '/settings', icon: Settings, permission: 'settings.business' },
     ],
   },
