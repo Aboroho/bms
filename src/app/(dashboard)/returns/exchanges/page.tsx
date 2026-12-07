@@ -51,7 +51,7 @@ export default async function ExchangesPage({
           { label: 'Exchanges' },
         ]}
         actions={
-          hasPermission(session, 'returns.manage') ? (
+          hasPermission(session, ['returns.manage', 'exchanges.manage']) ? (
             <Button asChild size="sm">
               <Link href="/returns/exchanges/new">
                 <Plus className="size-4" /> New exchange
@@ -68,7 +68,7 @@ export default async function ExchangesPage({
             title="No exchanges yet"
             description="An exchange records both halves in one transaction: the returned units come back into stock and the replacement leaves it."
             action={
-              hasPermission(session, 'returns.manage') ? (
+              hasPermission(session, ['returns.manage', 'exchanges.manage']) ? (
                 <Button asChild size="sm">
                   <Link href="/returns/exchanges/new">Record an exchange</Link>
                 </Button>

@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { TransferActions } from './transfer-actions';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { formatStamp } from '@/lib/formatting/date';
 
@@ -17,7 +17,7 @@ export const metadata: Metadata = { title: 'Transfer detail' };
 export const dynamic = 'force-dynamic';
 
 export default async function TransferDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const session = await requireAuth();
+  const session = await requirePermission('inventory.transfer');
   const { id } = await params;
 
   const transfer = await prisma.storeTransfer.findUnique({

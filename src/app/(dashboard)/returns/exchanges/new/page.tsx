@@ -10,7 +10,7 @@ export const metadata: Metadata = { title: 'New exchange' };
 export const dynamic = 'force-dynamic';
 
 export default async function NewExchangePage() {
-  await requirePermission('returns.manage');
+  await requirePermission(['returns.manage', 'exchanges.manage']);
   return (
     <div className="space-y-4">
       <PageHeader

@@ -5,7 +5,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { Money } from '@/components/shared/money';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { ReportRange } from '@/components/reports/report-range';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { getString } from '@/lib/http/params';
 import {
@@ -32,7 +32,7 @@ export default async function ReportsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const session = await requireAuth();
+  const session = await requirePermission('reports.view');
   const params = await searchParams;
   const storeId = getString(params, 'storeId') || (session.canAccessAllStores ? null : session.accessibleStoreIds[0] ?? null);
   const fallback = defaultRange();

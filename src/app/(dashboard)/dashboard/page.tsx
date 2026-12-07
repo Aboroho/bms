@@ -22,7 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Badge, StatusBadge } from '@/components/ui/badge';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { dashboardMetrics } from '@/modules/reports/report-service';
 import { formatDayShort, formatLongDate, formatStamp, startOfDay, subDays } from '@/lib/formatting/date';
@@ -31,7 +31,7 @@ export const metadata: Metadata = { title: 'Dashboard' };
 export const dynamic = 'force-dynamic';
 
 export default async function DashboardPage() {
-  const session = await requireAuth();
+  const session = await requirePermission('dashboard.view');
   const storeId = session.activeStoreId ?? (session.canAccessAllStores ? null : session.accessibleStoreIds[0] ?? null);
   const scope = storeId ? { storeId } : {};
 

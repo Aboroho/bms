@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ReceivePurchaseDialog } from './receive-purchase-dialog';
 import { RecordSupplierPaymentDialog } from './record-payment-dialog';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { formatDate, formatStamp } from '@/lib/formatting/date';
 
@@ -18,7 +18,7 @@ export const metadata: Metadata = { title: 'Purchase order' };
 export const dynamic = 'force-dynamic';
 
 export default async function PurchaseDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const session = await requireAuth();
+  const session = await requirePermission('purchases.view');
   const { id } = await params;
 
   const purchase = await prisma.purchase.findUnique({

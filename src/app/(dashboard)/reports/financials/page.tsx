@@ -4,6 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { ReportPageHeader, prepareReport } from '@/components/reports/report-shell';
+import { hasPermission } from '@/lib/auth/context';
 import { profitAndLoss, balanceSheet, trialBalance } from '@/modules/reports/report-service';
 
 export const metadata: Metadata = { title: 'Financial statements' };
@@ -29,6 +30,8 @@ export default async function FinancialsPage({
         description="Both statements are computed from the same posted journal lines — they cannot disagree with the ledger."
         breadcrumbs={[{ label: 'Reports', href: '/reports' }, { label: 'Financials' }]}
         range={{ from: range.fromValue, to: range.toValue, storeId: range.storeId, stores: range.stores }}
+        exportHref="/api/export/financials"
+        canExport={hasPermission(range.session, 'reports.export')}
       />
 
       <div className="grid gap-3 sm:grid-cols-4">

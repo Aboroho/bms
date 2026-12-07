@@ -43,6 +43,17 @@ names where it is enforced, because a rule that only lives in a document is a ru
 | R9 | An exchange is **not** a refund and **not** a plain sale. The returned units are reversed at the price the customer paid (`4100`), the replacement is a counter sale on the order's own revenue account, the handling fee is income (`4030`), and only the price difference moves cash (`1010`). | `postExchange` |
 | R10 | Exchange stock is posted as its own entry: returned units back into `1200` at the cost the order recorded, replacement out at today's weighted average. A stock failure must not leave the ledger claiming cash that never moved. | `postExchangeStock` |
 
+### Every screen is gated on the permission it advertises
+
+Hiding a sidebar link is a convenience, not access control — the URL is still typeable. Every
+dashboard page calls `requirePermission(...)` with the same code its navigation entry declares,
+and `tests/unit/page-authorization.test.ts` reads the page files to prove it. `requireAuth()`
+alone proves only that the visitor is signed in. The exceptions are personal screens (`/account`,
+`/notifications`), which every signed-in user must reach whatever their role.
+
+The same principle covers actions: `createExchangeAction` needs `returns.manage` **and**
+`exchanges.manage`, because an exchange writes off cost and hands out new stock.
+
 ## 4. Stock
 
 | # | Rule | Enforced in |

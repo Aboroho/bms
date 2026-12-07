@@ -12,7 +12,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { StatCard } from '@/components/shared/stat-card';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { DEFAULT_PAGE_SIZE, getEnum, getInt, getString, pageToSkip } from '@/lib/http/params';
 import { formatStamp } from '@/lib/formatting/date';
@@ -26,7 +26,7 @@ export default async function InventoryPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const session = await requireAuth();
+  const session = await requirePermission('inventory.view');
   const params = await searchParams;
   const page = getInt(params, 'page', 1, { min: 1 });
   const query = getString(params, 'q');

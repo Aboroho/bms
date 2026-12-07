@@ -7,7 +7,8 @@ import { Alert } from '@/components/ui/alert';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { PageHeader } from '@/components/shared/page-header';
-import { requireAuth } from '@/lib/auth/context';
+import { requirePermission, hasPermission } from '@/lib/auth/context';
+import { ExportButton } from '@/components/reports/export-button';
 import { formatDate } from '@/lib/formatting/date';
 import { courierReceivables } from '@/modules/reports/report-service';
 
@@ -15,7 +16,7 @@ export const metadata: Metadata = { title: 'COD receivables' };
 export const dynamic = 'force-dynamic';
 
 export default async function CodReportPage() {
-  await requireAuth();
+  const session = await requirePermission('reports.view');
   const report = await courierReceivables();
   const today = new Date();
 
@@ -25,6 +26,9 @@ export default async function CodReportPage() {
         title="COD with courier"
         description="Cash collected by the courier from customers that has not yet been settled to us. This is money we are owed, not money we have."
         breadcrumbs={[{ label: 'Reports', href: '/reports' }, { label: 'COD receivables' }]}
+        actions={
+          hasPermission(session, 'reports.export') ? <ExportButton href="/api/export/cod" label="Export CSV" /> : undefined
+        }
       />
 
       <div className="grid gap-3 sm:grid-cols-3">

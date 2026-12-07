@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Alert } from '@/components/ui/alert';
 import { SettlementActions } from './settlement-actions';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { formatStamp } from '@/lib/formatting/date';
 
@@ -18,7 +18,7 @@ export const metadata: Metadata = { title: 'Settlement' };
 export const dynamic = 'force-dynamic';
 
 export default async function SettlementDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const session = await requireAuth();
+  const session = await requirePermission('payments.view');
   const { id } = await params;
 
   const payment = await prisma.courierPayment.findUnique({

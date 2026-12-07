@@ -184,17 +184,17 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 ## 8. Build health
 
 - `npx tsc --noEmit` → **0 errors**
-- `npx next build` → **succeeds**; 76 routes emit (63 pages + 13 API handlers). The
+- `npx next build` → **succeeds**; 79 routes emit (63 pages + 16 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **154 tests, 18 files, all green** (no database; posting functions
+- `npm test` → **161 tests, 19 files, all green** (no database; posting functions
   are exercised with `postJournal` mocked at a single seam).
 - ESLint (`npm run lint`, flat config) → **0 problems**, including the client-boundary rules.
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 78,003 bytes; 824 columns, 121
   foreign keys, 40 enum columns checked against the data model).
 
-Counts at the time of writing: 63 dashboard pages, 13 API route handlers, 15 server-action
+Counts at the time of writing: 63 dashboard pages, 16 API route handlers, 15 server-action
 files, 12 domain modules, 75 Prisma models.
 
 ## 9. Pending work (ordered)
@@ -211,7 +211,7 @@ files, 12 domain modules, 75 Prisma models.
      (`docs/BUSINESS_RULES.md` §9).
    - The service-level integration tier (real database, transaction rollback per test) is still
      unwritten; `docs/TESTING.md` §4 lists the exact scenarios it must cover.
-2. **Broader automated tests.** 154 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 161 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
    settings declaration + wiring, opening-balance arithmetic, backorder queue selection, owner
    capital direction, payroll accrual/payment direction and net-pay arithmetic, the real posting
@@ -221,7 +221,9 @@ files, 12 domain modules, 75 Prisma models.
    direction, unexplained variance refused), chart-of-accounts integrity (no duplicate codes, every
    mapped account protected from deletion, conventional numeric blocks), exchanges (even swap,
    balance collected, refund handed back, fee as income, stock legs posted separately), CSV
-   export escaping and formula injection, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
+   export escaping and formula injection, error mapping, navigation, page authorization (every
+   sidebar route gates on its advertised permission; every `revalidatePath` target exists) and
+   permission coverage (every catalogue code is checked somewhere). Still missing: service-level tests with a real (or containerised)
    database — reservations on confirm, hold backfill, settlement idempotency, period lock,
    transfer shortfall posting, production value conservation.
 3. ~~Docs~~ **Done**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,
@@ -256,7 +258,7 @@ files, 12 domain modules, 75 Prisma models.
    out at today's weighted average — and the two postings are separate entries so a stock failure
    cannot leave the ledger claiming cash that never changed hands. Covered by the exchange cases in
    `tests/unit/postings.test.ts`.
-6. Exchanges UI (service `createExchange` exists; returns UI covers refunds, not swaps).
+6. ~~Exchanges UI~~ **Done** (see §5).
 7. Report exports — **CSV done for sales**; the export plumbing is shared, so each remaining
    report is a route plus a column mapping. Format:
    - `GET /api/export/sales` (`reports.export`): order-level rows, 20,000-row cap, every
@@ -265,9 +267,17 @@ files, 12 domain modules, 75 Prisma models.
    - `GET /api/export/inventory` (`reports.export`): valuation rows plus the ledger cross-check
      as footer rows — the difference is printed even when it is non-zero.
    - `GET /api/export/payables` (`reports.export`): per-supplier outstanding including openings.
-   - Not yet written: COGS/financials, COD settlement, expense and ledger exports; no PDF output
-     at all (a PDF would need a headless browser, which shared hosting cannot run — CSV plus the
-     browser's print-to-PDF is the honest answer on this platform).
+   - `GET /api/export/financials` (`reports.export`): trial balance, then the P&L in the same
+     file, then a control block that states whether debits equal credits and by how much when
+     they do not. The imbalance is printed rather than hidden.
+   - `GET /api/export/cod` (`reports.export`): one row per unsettled COD order, mirroring the
+     courier's own payout advice (gross, COD fee, net expected).
+   - `GET /api/export/expenses` (`reports.export`): one row per expense plus a total footer, so
+     an accountant can re-group it themselves rather than inheriting our grouping.
+   - Still not written: a per-account general-ledger export (the ledger screen pages through
+     lines; an export needs a row cap and a decision about which range). No PDF output at all — a
+     PDF would need a headless browser, which shared hosting cannot run; CSV plus the browser's
+     print-to-PDF is the honest answer on this platform.
 8. ~~Settings wiring~~ **Done** — every policy setting is read by the module that enforces it,
    and `tests/unit/settings-wiring.test.ts` fails the build if a declared key loses its reader:
 

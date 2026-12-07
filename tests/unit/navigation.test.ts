@@ -3,7 +3,7 @@
  * that is actually in the catalogue. A dead link or a typo'd permission is invisible until a
  * user hits it — these tests make it a build failure instead.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { NAV_GROUPS } from '@/lib/navigation';
@@ -49,5 +49,38 @@ describe('navigation', () => {
     const mobile = items.filter((item) => item.mobile);
     expect(mobile.length).toBeGreaterThan(2);
     expect(mobile.length).toBeLessThanOrEqual(6);
+  });
+});
+
+
+/**
+ * `revalidatePath` with a path that does not exist silently does nothing — the screen the action
+ * was supposed to refresh keeps showing stale data, and nothing errors to tell you. This caught a
+ * `revalidatePath('/refunds')` left behind by a route that was never built.
+ */
+describe('revalidation targets', () => {
+  it('every revalidatePath target is a route that exists', () => {
+    const actionsDir = path.resolve(__dirname, '../../src');
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = path.join(dir, entry);
+        if (statSync(full).isDirectory()) walk(full);
+        else if (/\.tsx?$/.test(entry)) files.push(full);
+      }
+    };
+    walk(actionsDir);
+
+    const missing: string[] = [];
+    for (const file of files) {
+      const source = readFileSync(file, 'utf8');
+      for (const match of source.matchAll(/revalidatePath\('([^'`$]+)'\)/g)) {
+        const target = match[1];
+        if (target === '/') continue;
+        const page = path.join(APP_DIR, target.replace(/^\//, ''), 'page.tsx');
+        if (!existsSync(page)) missing.push(`${path.relative(actionsDir, file)} → ${target}`);
+      }
+    }
+    expect(missing, `revalidatePath targets with no page: ${missing.join(', ')}`).toEqual([]);
   });
 });

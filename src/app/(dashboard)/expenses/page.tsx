@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { BadgeDollarSign } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
+import { ExportButton } from '@/components/reports/export-button';
 import { FilterSelect } from '@/components/shared/filter-select';
 import { Pagination } from '@/components/shared/pagination';
 import { Money } from '@/components/shared/money';
@@ -10,7 +11,7 @@ import { Card } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ExpenseDialog } from './expense-dialog';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { DEFAULT_PAGE_SIZE, getInt, getString, pageToSkip } from '@/lib/http/params';
 import { formatDate } from '@/lib/formatting/date';
@@ -24,7 +25,7 @@ export default async function ExpensesPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const session = await requireAuth();
+  const session = await requirePermission('expenses.view');
   const params = await searchParams;
   const page = getInt(params, 'page', 1, { min: 1 });
   const categoryId = getString(params, 'category');
@@ -72,7 +73,12 @@ export default async function ExpensesPage({
         title="Expenses"
         description="Operating costs outside of stock purchases. Each expense posts to the ledger."
         breadcrumbs={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Expenses' }]}
-        actions={canManage ? <ExpenseDialog categories={categories} stores={stores} canPickStore={session.canAccessAllStores} /> : null}
+        actions={
+          <div className="flex items-center gap-2">
+            {hasPermission(session, 'reports.export') ? <ExportButton href="/api/export/expenses" label="Export CSV" /> : null}
+            {canManage ? <ExpenseDialog categories={categories} stores={stores} canPickStore={session.canAccessAllStores} /> : null}
+          </div>
+        }
       />
 
       <div className="grid gap-3 sm:grid-cols-3">

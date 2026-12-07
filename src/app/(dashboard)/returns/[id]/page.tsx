@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ReturnActions } from './return-actions';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { formatStamp } from '@/lib/formatting/date';
 
@@ -17,7 +17,7 @@ export const metadata: Metadata = { title: 'Return detail' };
 export const dynamic = 'force-dynamic';
 
 export default async function ReturnDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const session = await requireAuth();
+  const session = await requirePermission('returns.view');
   const { id } = await params;
 
   const record = await prisma.return.findUnique({

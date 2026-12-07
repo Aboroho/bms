@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/ui/empty-state';
 import { SupplierDialog } from '../supplier-dialog';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { supplierLedger } from '@/modules/purchasing/supplier-service';
 import { formatDate, formatStamp } from '@/lib/formatting/date';
 import { Building2 } from 'lucide-react';
@@ -19,7 +19,7 @@ export const metadata: Metadata = { title: 'Supplier' };
 export const dynamic = 'force-dynamic';
 
 export default async function SupplierDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const session = await requireAuth();
+  const session = await requirePermission('suppliers.view');
   const { id } = await params;
   const { supplier, purchases, payments, totals } = await supplierLedger(id).catch(() => {
     notFound();

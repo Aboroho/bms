@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Alert } from '@/components/ui/alert';
 import { OrderActions, type OrderActionState } from '@/components/orders/order-actions';
-import { requireAuth, hasPermission, assertStoreAccess } from '@/lib/auth/context';
+import { hasPermission, assertStoreAccess, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { formatStamp, formatDate } from '@/lib/formatting/date';
 import { nextOrderStatuses } from '@/modules/orders/status-machine';
@@ -19,7 +19,7 @@ export const metadata: Metadata = { title: 'Order detail' };
 export const dynamic = 'force-dynamic';
 
 export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const session = await requireAuth();
+  const session = await requirePermission('orders.view');
   const { id } = await params;
 
   const order = await prisma.order.findUnique({

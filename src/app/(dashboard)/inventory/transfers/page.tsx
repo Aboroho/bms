@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { DEFAULT_PAGE_SIZE, getEnum, getInt, pageToSkip } from '@/lib/http/params';
 import { formatStamp } from '@/lib/formatting/date';
@@ -23,7 +23,7 @@ export default async function TransfersPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const session = await requireAuth();
+  const session = await requirePermission('inventory.transfer');
   const params = await searchParams;
   const page = getInt(params, 'page', 1, { min: 1 });
   const status = getEnum(params, 'status', ['DRAFT', 'DISPATCHED', 'RECEIVED', 'CANCELLED'] as const);

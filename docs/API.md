@@ -29,6 +29,9 @@ type ActionResult<T> =
 | GET | `/api/orders/:id/exchangeable` | `returns.manage` | the same order as an *exchange* sees it: the order's store (for availability), channel, and per-line `unitPrice` net of the line's share of the order discount — the value the customer actually paid |
 | GET | `/api/export/sales` | `reports.export` | sales CSV: `?from=&to=&storeId=`; order-level rows with recognised sales, COGS, gross profit, delivery and refunds. 20,000-row cap, audited on every download |
 | GET | `/api/export/inventory` | `reports.export` | stock valuation CSV: WAC, on-hand/reserved/damaged, plus the 1200 ledger cross-check printed as a footer (including the difference when it does not reconcile) |
+| GET | `/api/export/financials` | `reports.export` | `?from=&to=&storeId=` — trial balance, then the P&L, then a control block stating whether debits equal credits and the difference when they do not |
+| GET | `/api/export/cod` | `reports.export` | unsettled COD orders, one row each: gross collected, COD fee, net expected (mirrors the courier's payout advice) |
+| GET | `/api/export/expenses` | `reports.export` | `?from=&to=&storeId=` — one row per expense plus a total footer |
 | GET | `/api/export/payables` | `reports.export` | supplier payables CSV: billed, paid, purchase outstanding, opening balance, total |
 | POST | `/api/jobs/:job` | `CRON_SECRET` | runs a registered job. `Authorization: Bearer <secret>`, `x-cron-secret`, or `?secret=` |
 | GET | `/api/jobs/:job` | `CRON_SECRET` | returns the job's label and schedule without running it |

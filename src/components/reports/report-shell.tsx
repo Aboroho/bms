@@ -1,16 +1,20 @@
 import 'server-only';
 import { PageHeader } from '@/components/shared/page-header';
 import { ReportRange } from '@/components/reports/report-range';
-import { requireAuth } from '@/lib/auth/context';
+import { requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { getString } from '@/lib/http/params';
 
 /**
  * Shared server helper: resolves the date range and store filter for a report page,
  * enforcing store access. Reports are read-only, so the range is the only input.
+ *
+ * The permission check lives here rather than in each page: every financial report goes through
+ * this function, so a new report cannot be published without the gate. Being signed in is not
+ * the same as being allowed to read the profit and loss.
  */
 export async function prepareReport(params: Record<string, string | string[] | undefined>) {
-  const session = await requireAuth();
+  const session = await requirePermission('reports.view');
   const now = new Date();
   const fromParam = getString(params, 'from');
   const toParam = getString(params, 'to');

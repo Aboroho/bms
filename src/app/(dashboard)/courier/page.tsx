@@ -9,7 +9,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Alert } from '@/components/ui/alert';
 import { CourierToolbar } from './courier-toolbar';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { DEFAULT_PAGE_SIZE, getInt, pageToSkip } from '@/lib/http/params';
 import { formatStamp } from '@/lib/formatting/date';
@@ -24,7 +24,7 @@ export default async function CourierPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const session = await requireAuth();
+  const session = await requirePermission('courier.view');
   const params = await searchParams;
   const page = getInt(params, 'page', 1, { min: 1 });
   const configured = isSteadfastConfigured();

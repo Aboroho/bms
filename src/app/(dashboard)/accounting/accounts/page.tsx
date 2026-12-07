@@ -3,7 +3,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Alert } from '@/components/ui/alert';
 import { AccountsManager } from './accounts-manager';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 
 export const metadata: Metadata = { title: 'Chart of accounts' };
@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic';
 const TYPE_ORDER = ['ASSET', 'CONTRA_ASSET', 'LIABILITY', 'EQUITY', 'INCOME', 'CONTRA_INCOME', 'EXPENSE'] as const;
 
 export default async function AccountsPage() {
-  const session = await requireAuth();
+  const session = await requirePermission('accounting.view');
 
   const accounts = await prisma.account.findMany({
     orderBy: { code: 'asc' },

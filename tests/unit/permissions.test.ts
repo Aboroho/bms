@@ -6,7 +6,23 @@
 import { describe, expect, it } from 'vitest';
 import { hasAnyPermission, hasPermission } from '@/lib/auth/context';
 import type { ActiveSession } from '@/lib/auth/session';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { PERMISSIONS } from '@/lib/permissions/catalogue';
+
+/** Every `.ts`/`.tsx` file under `root`, so the check cannot be fooled by a new folder. */
+function readSourceTree(root: string): Array<{ path: string; text: string }> {
+  const out: Array<{ path: string; text: string }> = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) walk(full);
+      else if (/\.tsx?$/.test(entry)) out.push({ path: full, text: readFileSync(full, 'utf8') });
+    }
+  };
+  walk(root);
+  return out;
+}
 import { DEFAULT_ROLES } from '@/lib/permissions/roles';
 
 function session(overrides: Partial<ActiveSession> = {}): ActiveSession {
@@ -75,6 +91,19 @@ describe('hasPermission', () => {
     expect(hasPermission(viewer, 'reports.view')).toBe(true);
     expect(hasPermission(viewer, 'orders.create')).toBe(false);
     expect(hasPermission(viewer, 'products.manage')).toBe(false);
+  });
+
+  it('every permission in the catalogue gates something — no decorative permissions', () => {
+    // A permission nobody checks is worse than a missing one: the roles screen implies control
+    // that does not exist. `settings.channels`, `settings.expense_categories` and
+    // `integrations.manage` are intentionally not here yet; when those screens are built they
+    // must start enforcing their code, and this list shrinks.
+    const notYetEnforced = new Set(['settings.channels', 'settings.expense_categories', 'integrations.manage']);
+    const files = readSourceTree(resolve(__dirname, '../../src'));
+    const unused = Object.keys(PERMISSIONS).filter(
+      (code) => !notYetEnforced.has(code) && !files.some((file) => file.text.includes(`'${code}'`) && !file.path.endsWith('catalogue.ts')),
+    );
+    expect(unused, `declared but never checked: ${unused.join(', ')}`).toEqual([]);
   });
 
   it('every role permission is a real catalogue code', () => {

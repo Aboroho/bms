@@ -163,7 +163,7 @@ export async function payRefundAction(refundId: string): Promise<ActionResult> {
     const session = await requirePermission('returns.refund');
     await payRefund(session, refundId);
     revalidatePath('/returns');
-    revalidatePath('/refunds');
+    revalidatePath('/returns');
     return actionOk(undefined, 'Refund marked paid.');
   });
 }
@@ -197,7 +197,9 @@ export async function createExchangeAction(
   raw: unknown,
 ): Promise<ActionResult<{ exchangeId: string; reference: string; priceDifference: string }>> {
   return runAction(async () => {
-    const session = await requirePermission('returns.manage');
+    // An exchange writes off the returned unit's cost and hands out new stock, so it needs the
+    // exchange permission on top of being allowed to work returns at all.
+    const session = await requirePermission(['returns.manage', 'exchanges.manage']);
     const input = z
       .object({
         orderId: z.string().min(1),

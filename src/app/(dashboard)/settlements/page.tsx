@@ -10,7 +10,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Alert } from '@/components/ui/alert';
 import { SettlementToolbar } from './settlement-toolbar';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { DEFAULT_PAGE_SIZE, getEnum, getInt, pageToSkip } from '@/lib/http/params';
 import { formatDate } from '@/lib/formatting/date';
@@ -24,7 +24,7 @@ export default async function SettlementsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const session = await requireAuth();
+  const session = await requirePermission('payments.view');
   const params = await searchParams;
   const page = getInt(params, 'page', 1, { min: 1 });
   const status = getEnum(params, 'status', ['RECEIVED_FROM_PROVIDER', 'PARTIALLY_MATCHED', 'MATCHED', 'RECONCILED', 'ON_HOLD'] as const);

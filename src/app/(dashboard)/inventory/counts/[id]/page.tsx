@@ -7,7 +7,7 @@ import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { CountWorksheet } from './count-worksheet';
-import { requireAuth, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { formatStamp } from '@/lib/formatting/date';
 
@@ -15,7 +15,7 @@ export const metadata: Metadata = { title: 'Stock count' };
 export const dynamic = 'force-dynamic';
 
 export default async function StockCountDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const session = await requireAuth();
+  const session = await requirePermission('inventory.count');
   const { id } = await params;
 
   const count = await prisma.stockCount.findUnique({
