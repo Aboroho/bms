@@ -130,7 +130,7 @@ export default async function SettingsPage() {
             <CardContent className="space-y-2 text-xs">
               <p className="text-muted-foreground">{session.user.email}</p>
               <Button asChild variant="outline" size="sm" className="w-full">
-                <Link href="/account">Change password</Link>
+                <Link href="/account/password">Change password</Link>
               </Button>
               <Button asChild variant="ghost" size="sm" className="w-full">
                 <Link href="/notifications">Notifications</Link>

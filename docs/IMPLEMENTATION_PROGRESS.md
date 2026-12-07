@@ -110,15 +110,28 @@ Key integrity decisions:
 - `GET /api/customers/search`
 - `GET /api/media/:id` (authenticated image streaming, `nosniff`)
 - `POST /api/notifications/read-all`
+- `GET /api/orders/:id/returnable` (delivered-minus-returned quantities for the return form)
+- `POST|GET /api/jobs/:job` (cron entry point, constant-time `CRON_SECRET` check, per-job DB lock)
 
-**Server actions**
+**Server actions** (all return `ActionResult<T>`; permission checked inside the action, never by the UI alone)
 
-- `server/actions/order-actions.ts` — create, confirm, cancel, deliver, dispatch in-house,
-  status update/override, submit to Steadfast, cancel consignment
-- `server/actions/product-actions.ts` — save product, archive, categories, brands,
-  image upload/link/delete
+| File | Actions |
+| --- | --- |
+| `order-actions.ts` | create, confirm, cancel, deliver, dispatch in-house, status update/override, submit to Steadfast, cancel consignment |
+| `product-actions.ts` | save product, archive, categories, brands, image upload/link/delete |
+| `inventory-actions.ts` | create adjustment, create/dispatch/receive transfer (partial receipts + shortfall write-off), reorder point |
+| `count-actions.ts` | start / save / post stock count (variance posting) |
+| `production-actions.ts` | create production batch (inputs → outputs, value-conserving) |
+| `purchasing-actions.ts` | create purchase (landed cost), receive purchase, supplier payment, expense, save supplier |
+| `return-actions.ts` | create, approve, receive, inspect (per-line GOOD/DAMAGED/UNSALEABLE/MISSING), refund (+ audited exception), pay refund, order search |
+| `courier-actions.ts` | submit batch, sync statuses, reconcile consignment, override status, cancel consignment, sync/pull/reconcile COD payments, match payment line, order search for matching |
+| `accounting-actions.ts` | sync COA, save/deactivate account, post manual journal, reverse journal, create period, lock/close/reopen period |
+| `admin-actions.ts` | save/activate store, grant/revoke store access, save user, set user status, reset password, save role, save settings, sync permissions |
+| `account-actions.ts` | change own password, update profile, revoke other sessions |
+| `notification-actions.ts` | mark one/all read |
+| `job-actions.ts` | run a job now (same path and lock as cron) |
 
-## 7. UI — Done for the pages below
+## 7. UI — Done, every route in the sidebar exists
 
 App shell: sticky header, store switcher (persists to the session), notification bell,
 user menu, grouped collapsible sidebar, mobile bottom tab bar.
@@ -126,45 +139,77 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 | Page | Route | State |
 | --- | --- | --- |
 | Login | `/login` | Done |
-| Dashboard | `/dashboard` | Done — KPI cards, 14-day revenue trend, order status donut, recent orders, low stock, held orders |
-| Orders list | `/orders` | Done — status tabs with counts, search, status/payment/allocation/type filters, pagination |
-| New order | `/orders/new` | Done — product typeahead with live availability, customer lookup, discount + reason, live totals, confirm-or-draft |
-| Order detail | `/orders/[id]` | Done — items with returned qty, status history, journals, courier panel incl. attempts, payments, returns, notes, all actions |
-| Products list | `/products` | Done — expandable variant rows, stock/value per product, filters, archive |
-| New product | `/products/new` | Done — variants, per-variant overrides, attributes, image upload/URL |
-| Edit product | `/products/[id]` | Done — full form + stock by store + recent movements |
+| Dashboard | `/dashboard` | Done — KPI cards, revenue trend, order status donut, recent orders, low stock, held orders |
+| Orders list | `/orders` | Done — status tabs with counts, search, filters, pagination |
+| New order | `/orders/new` | Done — product typeahead with live availability, customer lookup, discount + reason, live totals |
+| Order detail | `/orders/[id]` | Done — items, status history, journals, courier panel, payments, returns, notes, all actions |
+| Products list / new / edit | `/products`, `/products/new`, `/products/[id]` | Done — variants, attributes, per-store stock, images |
 | Categories / Brands | `/products/categories`, `/products/brands` | Done |
-
-Pages not built yet: inventory, transfers, stock counts, production, purchasing,
-suppliers, customers, returns, courier, settlements, accounting (journals, periods, COA),
-expenses, reports (all report screens), stores, users/roles, audit log, settings,
-notifications, account/password. Their navigation entries exist and currently 404 — they
-are the next unit of work.
+| Inventory | `/inventory` | Done — stock on hand, reserved/awaiting inspection/damaged, value, movement ledger, reorder points |
+| Adjustments | `/inventory/adjustments`, `/inventory/adjustments/new` | Done — reason required, value posted to the ledger, history |
+| Transfers | `/inventory/transfers`, `/new`, `/[id]` | Done — dispatch, receive with shortfall (written off at source WAC), audited |
+| Stock counts | `/inventory/counts`, `/new`, `/[id]` | Done — snapshot at start, worksheet, post variance through adjustments |
+| Production | `/inventory/production`, `/new` | Done — cost-reconciliation preview (inputs consumed vs outputs produced must agree) |
+| Suppliers | `/suppliers`, `/suppliers/[id]` | Done — ledger with opening balance, purchases, payments, outstanding |
+| Purchases | `/purchases`, `/new`, `/[id]` | Done — landed cost allocation, partial receiving (GRN), supplier payments |
+| Expenses | `/expenses` | Done — category → account mapping, posted to the ledger |
+| Customers | `/customers`, `/customers/[id]` | Done — lifetime value, order history, returns, contact block. New customer is created inline on the order screen |
+| Returns | `/returns`, `/new`, `/[id]` | Done — approval → receipt → inspection (per line) → refund; refund capped by line value *and* amount paid, above-cap refunds need `returns.refund_exception` and a written reason |
+| Courier | `/courier` | Done — consignment list with provider status vs our state, status sync, override display |
+| Settlements | `/settlements`, `/[id]` | Done — COD statements, line-by-line matching (never guessed), reconcile with allocation + unallocated remainder |
+| Accounting | `/accounting` | Done — month P&L, ledger integrity check, recent postings, periods |
+| Chart of accounts | `/accounting/accounts` | Done — grouped by type, system accounts locked, install/sync standard COA |
+| Journals | `/accounting/journals`, `/[id]`, `/new` | Done — source filters, balanced manual entry, reversal with reason |
+| Periods | `/accounting/periods` | Done — lock / close (one-way) / reopen with reason |
+| Reports | `/reports` | Done — management summary with range + store filter |
+| Sales report | `/reports/sales` | Done — by day/store/channel, revenue, COGS, refunds, margin |
+| Financials | `/reports/financials` | Done — P&L, balance sheet, trial balance from journal lines |
+| General ledger | `/reports/ledger` | Done — per account, opening balance, running balance |
+| Inventory valuation | `/reports/inventory` | Done — WAC value vs `1200 Inventory`, difference flagged |
+| Payables | `/reports/payables` | Done |
+| COD receivables | `/reports/cod` | Done — ageing against the courier |
+| Stores | `/stores` | Done — create/edit, deactivate guard (stock/open orders), per-store user access |
+| Users | `/users` | Done — roles, store access, status, password reset, temporary password shown once |
+| Roles | `/users/roles` | Done — permission matrix by module, system roles read-only, catalogue sync |
+| Audit trail | `/audit` | Done — filter by action, search summaries, who/when/entity |
+| Background jobs | `/jobs` | Done — registered jobs + schedules, run now, full run history |
+| Settings | `/settings` | Done — declared settings only, previous value audited, environment read-out |
+| Notifications | `/notifications` | Done — personal + role-addressed, mark all read |
+| Account | `/account`, `/account/password` | Done — profile, roles, sessions, password change (revokes other devices) |
 
 ## 8. Build health
 
 - `npx tsc --noEmit` → **0 errors**
-- `npx next build` → compiles and typechecks all routes; the only failure is prerendering
-  pages that query the DB, which is expected with stub engines.
-- `node scripts/verify-schema-sql.mjs` → passes.
+- `npx next build` → **succeeds**; 60 routes emit (55 pages + 8 API handlers). The
+  `PrismaClientInitializationError` printed during static generation is harmless: it comes
+  from prerendering the 8 static pages with the stub engines present in this sandbox.
+- `npm test` → **64 tests, 8 files, all green** (pure logic only — no database).
+- `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
+- `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 76,529 bytes).
+
+Counts at the time of writing: 55 dashboard pages, 8 API route handlers, 13 server-action
+files, 9 domain modules, 74 Prisma models.
 
 ## 9. Pending work (ordered)
 
-1. Inventory UI: stock list, movement ledger, adjustments, transfers, counts, production.
-2. Purchasing UI: suppliers, purchase orders, receiving, supplier payments.
-3. Customers UI and customer profile.
-4. Returns & exchanges UI.
-5. Courier & settlement UI (sync, review, manual match).
-6. Accounting UI: chart of accounts, journal list/detail, periods, opening balances.
-7. Reports UI (all report-service functions).
-8. Stores, users/roles, audit log, settings, notifications, account/password.
-9. Cron trigger route wiring `executeJob` + `assertJobSecret`.
-10. Seed script (roles, permissions, stores, COA, accounting period, payment methods,
-    sales channels, expense categories, default settings, admin user from env).
-11. Focused tests: pricing/allocation, reservation on confirm + hold, delivery posting,
-    settlement matching + idempotency, journal balance & period lock, return caps.
-12. Docs: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API, STEADFAST_INTEGRATION,
-    DEPLOYMENT_HOSTINGER, BACKUP_AND_RECOVERY, TESTING.
+1. **End-to-end verification against a real MySQL instance.** Everything here is typechecked
+   and built; nothing has executed against a database (stub engines). The first deploy must
+   run `prisma migrate deploy`, `npm run db:seed`, then walk one order → delivery → COD
+   settlement → return → refund.
+2. **Broader automated tests.** 64 unit tests cover money/rounding, proportional allocation,
+   journal balance, weighted-average costing, refund caps, permissions, document numbering,
+   settings and navigation. Still missing: service-level tests with a real (or containerised)
+   database — reservations on confirm, hold backfill, settlement idempotency, period lock,
+   transfer shortfall posting, production value conservation.
+3. **Docs (§ remaining)**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,
+   STEADFAST_INTEGRATION, DEPLOYMENT_HOSTINGER, BACKUP_AND_RECOVERY, TESTING.
+4. Opening balances UI (accounts can hold opening balances; only `prisma` writes them today).
+5. Payroll / employees / cash sessions / owner movements — schema and posting helpers exist,
+   no UI.
+6. Exchanges UI (service `createExchange` exists; returns UI covers refunds, not swaps).
+7. Report exports (CSV/PDF) — `reports.export` permission exists, no exporter yet.
+8. Settings that are declared but not yet read by policy code (return window, low-stock
+   threshold, period requirement) need wiring into the services that enforce them.
 
 ## 10. Decisions worth remembering
 
