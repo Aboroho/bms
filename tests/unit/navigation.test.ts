@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { NAV_GROUPS } from '@/lib/navigation';
+import { NAV_GROUPS, navigationBreadcrumbs } from '@/lib/navigation';
 import { PERMISSIONS } from '@/lib/permissions/catalogue';
 
 const APP_DIR = path.resolve(__dirname, '../../src/app/(dashboard)');
@@ -49,6 +49,15 @@ describe('navigation', () => {
     const mobile = items.filter((item) => item.mobile);
     expect(mobile.length).toBeGreaterThan(2);
     expect(mobile.length).toBeLessThanOrEqual(6);
+  });
+
+  it('uses the most specific navigation item for breadcrumbs', () => {
+    expect(navigationBreadcrumbs('/orders/new').map((crumb) => crumb.label)).toEqual(['Orders', 'Create Order']);
+    expect(navigationBreadcrumbs('/orders/abc123').map((crumb) => crumb.label)).toEqual(['Orders', 'Order List', 'Abc123']);
+  });
+
+  it('does not expose returns or exchanges as a primary navigation destination', () => {
+    expect(items.some((item) => item.href.startsWith('/returns'))).toBe(false);
   });
 });
 

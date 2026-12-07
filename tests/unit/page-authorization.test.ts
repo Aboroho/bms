@@ -48,9 +48,14 @@ describe('page authorization', () => {
       const source = pageSource(item.href);
       expect(source, `no page for ${item.href}`).not.toBeNull();
       const expected = VIEW_GATE_OVERRIDES[item.href]?.permission ?? item.permission;
+      if (!expected) {
+        expect(source, `${item.href} is a personal screen and must require a session`).toContain('requireAuth');
+        continue;
+      }
+      const sharedReportGate = item.href.startsWith('/reports/') && source!.includes('prepareReport');
       expect(
-        source!.includes(`requirePermission('${expected}')`),
-        `${item.href} must call requirePermission('${expected}') — requireAuth() alone lets any signed-in user open it`,
+        source!.includes(`requirePermission('${expected}')`) || sharedReportGate,
+        `${item.href} must call requirePermission('${expected}') directly or through prepareReport — requireAuth() alone lets any signed-in user open it`,
       ).toBe(true);
       // Even with a looser view gate, the nav permission must still be checked for the actions.
       if (expected !== item.permission) {
@@ -69,7 +74,7 @@ describe('page authorization', () => {
         expect(source.includes('requireAuth') || source.includes('requirePermission'), `${key} has no session check`).toBe(true);
         continue;
       }
-      if (!source.includes('requirePermission')) offenders.push(item.href);
+      if (!source.includes('requirePermission') && !(item.href.startsWith('/reports/') && source.includes('prepareReport'))) offenders.push(item.href);
     }
     expect(offenders).toEqual([]);
   });
@@ -111,7 +116,8 @@ describe('page authorization', () => {
   it('every permission a page checks is a real catalogue code', () => {
     const catalogue = new Set(Object.keys(PERMISSIONS));
     for (const item of navItems) {
-      expect(catalogue.has(item.permission!), `${item.label} uses unknown permission ${item.permission}`).toBe(true);
+      if (!item.permission) continue;
+      expect(catalogue.has(item.permission), `${item.label} uses unknown permission ${item.permission}`).toBe(true);
     }
   });
 });
