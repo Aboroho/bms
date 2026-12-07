@@ -90,6 +90,8 @@ export const PERMISSIONS = {
   'accounting.post': { module: 'Accounting', description: 'Post manual journal entries' },
   'accounting.reverse': { module: 'Accounting', description: 'Reverse posted journals' },
   'accounting.periods': { module: 'Accounting', description: 'Lock and reopen accounting periods' },
+  'cash.view': { module: 'Cash', description: 'View cash sessions and till variances' },
+  'cash.manage': { module: 'Cash', description: 'Open and close cash sessions, record cash movements' },
   'expenses.view': { module: 'Accounting', description: 'View expenses' },
   'expenses.manage': { module: 'Accounting', description: 'Record expenses' },
   'payroll.manage': { module: 'Accounting', description: 'Manage payroll and salaries' },

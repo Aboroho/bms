@@ -80,6 +80,8 @@ export const DEFAULT_ROLES: Array<{
       'exchanges.manage',
       'expenses.view',
       'expenses.manage',
+      'cash.view',
+      'cash.manage',
       'users.view',
       'audit.view',
       'jobs.view',
@@ -118,6 +120,8 @@ export const DEFAULT_ROLES: Array<{
       'accounting.post',
       'accounting.reverse',
       'accounting.periods',
+      'cash.view',
+      'cash.manage',
       'expenses.view',
       'expenses.manage',
       'payroll.manage',
@@ -144,6 +148,9 @@ export const DEFAULT_ROLES: Array<{
       'courier.view',
       'returns.view',
       'returns.manage',
+      // A cashier counts their own drawer; the variance is visible to them and to management.
+      'cash.view',
+      'cash.manage',
     ],
   },
   {

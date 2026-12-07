@@ -161,6 +161,9 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 | Chart of accounts | `/accounting/accounts` | Done — grouped by type, system accounts locked, install/sync standard COA |
 | Journals | `/accounting/journals`, `/[id]`, `/new` | Done — source filters, balanced manual entry, reversal with reason |
 | Opening balances | `/accounting/opening-balances` | Done — balanced opening journal, live equity preview, refuses late or duplicate openings |
+| Owner's capital | `/accounting/owner-movements` | Done — investments and withdrawals, never expense accounts, refuses an overdrawing withdrawal |
+| Payroll | `/payroll` | Done — employees and monthly runs; accrual and payment are separate postings |
+| Cash sessions | `/cash` | Done — one open drawer per store, derived expected cash, variance inside tolerance posts nothing, material variance requires an explanation and posts to 5320 |
 | Periods | `/accounting/periods` | Done — lock / close (one-way) / reopen with reason |
 | Reports | `/reports` | Done — management summary with range + store filter |
 | Sales report | `/reports/sales` | Done — by day/store/channel, revenue, COGS, refunds, margin |
@@ -181,17 +184,18 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 ## 8. Build health
 
 - `npx tsc --noEmit` → **0 errors**
-- `npx next build` → **succeeds**; 72 routes emit (60 pages + 12 API handlers). The
+- `npx next build` → **succeeds**; 73 routes emit (61 pages + 12 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **128 tests, 16 files, all green** (no database; posting functions
+- `npm test` → **141 tests, 17 files, all green** (no database; posting functions
   are exercised with `postJournal` mocked at a single seam).
 - ESLint (`npm run lint`, flat config) → **0 problems**, including the client-boundary rules.
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
-- `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 76,529 bytes).
+- `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 78,003 bytes; 824 columns, 121
+  foreign keys, 40 enum columns checked against the data model).
 
-Counts at the time of writing: 60 dashboard pages, 12 API route handlers, 14 server-action
-files, 11 domain modules, 75 Prisma models.
+Counts at the time of writing: 61 dashboard pages, 12 API route handlers, 15 server-action
+files, 12 domain modules, 75 Prisma models.
 
 ## 9. Pending work (ordered)
 
@@ -207,14 +211,15 @@ files, 11 domain modules, 75 Prisma models.
      (`docs/BUSINESS_RULES.md` §9).
    - The service-level integration tier (real database, transaction rollback per test) is still
      unwritten; `docs/TESTING.md` §4 lists the exact scenarios it must cover.
-2. **Broader automated tests.** 128 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 141 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
    settings declaration + wiring, opening-balance arithmetic, backorder queue selection, owner
    capital direction, payroll accrual/payment direction and net-pay arithmetic, the real posting
    engine (delivery, purchase receipt, courier settlement including its non-reconciling guard,
    stock adjustments, sales returns with damaged-goods split, refunds per payment method — every
-   entry asserted balanced), CSV export escaping and formula injection, error mapping and
-   navigation. Still missing: service-level tests with a real (or containerised)
+   entry asserted balanced), cash sessions (float not double-counted, shortage and overage
+   direction, unexplained variance refused), CSV export escaping and formula injection, error
+   mapping and navigation. Still missing: service-level tests with a real (or containerised)
    database — reservations on confirm, hold backfill, settlement idempotency, period lock,
    transfer shortfall posting, production value conservation.
 3. ~~Docs~~ **Done**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,
@@ -237,7 +242,12 @@ files, 11 domain modules, 75 Prisma models.
    idempotency so a retry cannot pay twice. A duplicate period is refused by a database unique
    index; a deduction above gross is refused; an employee with unpaid payroll cannot be marked
    as left. Covered by `tests/unit/payroll.test.ts`.
-   Still no UI: cash sessions / till reconciliation (`CashSession`, `CashMovement`).
+   **Cash sessions — done**: `/cash` opens one drawer per store, records cash in/out with a
+   required note, derives expected cash from the movements (never typed in), and closes against a
+   physical count. A difference inside `TILL_TOLERANCE` posts nothing; anything larger needs an
+   explanation of at least ten characters and posts to `5320 Cash Over / Short`. Covered by
+   `tests/unit/cash-sessions.test.ts`.
+   Still no UI: exchange swaps (`Exchange`, `ExchangeItem`).
 6. Exchanges UI (service `createExchange` exists; returns UI covers refunds, not swaps).
 7. Report exports — **CSV done for sales**; the export plumbing is shared, so each remaining
    report is a route plus a column mapping. Format:

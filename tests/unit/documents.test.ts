@@ -35,7 +35,6 @@ describe('nextDocumentNumber', () => {
   });
 
   it('uses the scope prefix for each document type', async () => {
-    const client = fakeClient();
     const expectations: Array<[Parameters<typeof nextDocumentNumber>[1], string]> = [
       ['PURCHASE', 'PO-2026-000001'],
       ['TRANSFER', 'TRF-2026-000001'],

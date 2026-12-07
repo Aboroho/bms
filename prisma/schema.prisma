@@ -1844,6 +1844,7 @@ enum JournalSource {
   OWNER_INVESTMENT
   OWNER_WITHDRAWAL
   PRODUCTION
+  CASH_VARIANCE
 }
 
 model JournalEntry {

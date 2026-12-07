@@ -91,6 +91,14 @@ export const CHART_OF_ACCOUNTS: AccountSeed[] = [
   { code: '5290', name: 'Professional & Legal Fees', type: 'EXPENSE', normalBalance: 'DEBIT' },
   { code: '5300', name: 'Bank Charges', type: 'EXPENSE', normalBalance: 'DEBIT' },
   { code: '5310', name: 'Mobile Banking Charges', type: 'EXPENSE', normalBalance: 'DEBIT' },
+  {
+    code: '5320',
+    name: 'Cash Over / Short',
+    type: 'EXPENSE',
+    normalBalance: 'DEBIT',
+    isSystem: true,
+    description: 'Till variances: a debit balance is a shortage, a credit balance is an overage',
+  },
   { code: '5320', name: 'Software & Subscriptions', type: 'EXPENSE', normalBalance: 'DEBIT' },
   { code: '5330', name: 'Depreciation', type: 'EXPENSE', normalBalance: 'DEBIT' },
   { code: '5390', name: 'Miscellaneous Expense', type: 'EXPENSE', normalBalance: 'DEBIT' },
@@ -134,6 +142,7 @@ export const ACC = {
   COURIER_DISCREPANCY: '5130',
   FREIGHT_INBOUND: '5240',
   SALARIES: '5230',
+  CASH_OVER_SHORT: '5320',
   MISCELLANEOUS: '5390',
 } as const;
 

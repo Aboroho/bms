@@ -144,6 +144,24 @@ Settings are policy, not decoration. Each one below is read by the module that e
 A withdrawal is refused if it would overdraw the chosen cash/bank account. Recorded at
 `/accounting/owner-movements`; each row keeps its own reason and links to its journal.
 
+### The till is counted, not assumed
+
+A cash session (`/cash`) is one shift at one store's drawer. The rules that matter:
+
+| Situation | What happens | Why |
+| --- | --- | --- |
+| A store already has an open session | A second one is refused | Two open drawers means two people counting the same notes and no way to attribute a shortage. |
+| Expected cash | `opening float + cash in − cash out`, computed from the session's movements | Typing an expected figure would let the person who took the money write the answer. |
+| Difference ≤ 1.00 | Recorded on the session, nothing posted | That is rounding, not a finding. |
+| Difference > 1.00, shortage | Explanation required (≥10 chars); `Dr 5320 Cash Over/Short / Cr 1010 Cash` | The loss belongs in the ledger where the owner reads it, not only on a screen. |
+| Difference > 1.00, overage | Same explanation rule; `Dr 1010 / Cr 5320` | An overage is an error, not income — it must not inflate profit. |
+| Difference > 1.00, no explanation | The session cannot be closed | An unexplained variance is the one an owner needs to read. |
+
+The variance is never adjusted away. Writing a balancing entry to make the drawer agree destroys
+the only evidence that something went missing. The opening float is recorded as a movement for
+traceability but is excluded from the arithmetic (it is already the session's starting balance), so
+a float is never counted twice.
+
 ---
 
 ## 9. Acceptance walkthrough (use this after deploying)
@@ -165,5 +183,9 @@ A withdrawal is refused if it would overdraw the chosen cash/bank account. Recor
 7. **Try to break it**: refund more than was paid — the form demands an exception reason and the
    server refuses without the permission. Post a journal that is one paisa out — refused. Lock
    the current period — postings dated inside it are refused.
-8. **Audit**: `/audit` should contain every override, discount, refund exception and setting
-   change with your name on it.
+8. **Count the till**: open a session at `/cash` with a float, record one cash-in and one cash-out,
+   close it with the counted amount equal to the expected figure — nothing should be posted. Open
+   another, close it deliberately short by 100 — the screen must refuse without an explanation, and
+   accept one with it, posting `Dr 5320 / Cr 1010`.
+9. **Audit**: `/audit` should contain every override, discount, refund exception, till variance and
+   setting change with your name on it.

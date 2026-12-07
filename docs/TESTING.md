@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-npm test            # vitest run — 128 tests, 16 files, no database
+npm test            # vitest run — 141 tests, 17 files, no database
 npm run typecheck   # tsc --noEmit
 npm run verify:all  # schema SQL + typecheck + tests
 npm run test:watch  # during development
@@ -35,6 +35,7 @@ make its point, it belongs in the integration tier (§4) which is not yet built.
 | `tests/unit/owner-movements.test.ts` | 8 | runs the **real** `postOwnerMovement`: an investment is `Dr cash / Cr 3010`, a withdrawal is `Dr 3020 / Cr cash`, neither touches a 5xxx account, and both balance to the paisa |
 | `tests/unit/postings.test.ts` | 19 | the real posting engine with `postJournal` mocked: delivery recognition (revenue, delivery income, COGS, COD receivable), purchase receipt with freight capitalised, courier settlement clearing the receivable **and refusing a non-reconciling statement**, stock adjustments (damage vs shrinkage vs found stock), sales returns keeping damaged goods out of saleable stock, and refunds crediting the method actually used; every entry is independently re-checked for balance and non-negative lines |
 | `tests/unit/payroll.test.ts` | 9 | runs the **real** `postPayroll` with the journal mocked: accrual is `Dr 5230 / Cr 2100`, payment is `Dr 2100 / Cr 1010` — it caught the original implementation double-debiting salaries on payment |
+| `tests/unit/cash-sessions.test.ts` | 13 | the real `openCashSession` / `closeCashSession` over an in-memory Prisma double: the opening float is not counted twice, a second open drawer is refused, the drawer agreeing posts nothing, a 0.75 difference is tolerance, a shortage is `Dr 5320 / Cr 1010`, an overage is `Dr 1010 / Cr 5320`, and an unexplained material variance is refused without closing the session |
 | `tests/unit/error-mapping.test.ts` | 7 | user-facing messages survive; database-down becomes "nothing was saved" not an opaque crash; raw SQL/constraint text and PII never reach the client |
 
 ## 3. How to add a test
