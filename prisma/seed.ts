@@ -77,9 +77,18 @@ async function seedChartOfAccounts() {
       ? await prisma.account.findUnique({ where: { code: seed.parentCode }, select: { id: true } })
       : null;
     if (existing) {
+      // System flags and grouping are re-applied so a code that becomes a mapped account is
+      // protected from deletion on an existing install too. Type and normal balance are left
+      // alone — a live account's classification is not silently rewritten by a seed.
       await prisma.account.update({
         where: { code: seed.code },
-        data: { name: seed.name, parentId: parent?.id ?? null, description: seed.description ?? null },
+        data: {
+          name: seed.name,
+          parentId: parent?.id ?? null,
+          description: seed.description ?? null,
+          isGroup: seed.isGroup ?? false,
+          isSystem: seed.isSystem ?? false,
+        },
       });
       continue;
     }

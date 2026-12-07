@@ -18,17 +18,30 @@ const ACCOUNT_TYPES = ['ASSET', 'LIABILITY', 'EQUITY', 'INCOME', 'EXPENSE', 'CON
  * Install (or top up) the standard chart of accounts. Idempotent: existing codes keep their
  * names and settings, missing codes are created so new posting rules never fail silently.
  */
-export async function syncChartOfAccountsAction(): Promise<ActionResult<{ created: number; existing: number }>> {
+export async function syncChartOfAccountsAction(): Promise<
+  ActionResult<{ created: number; protectedCount: number; existing: number }>
+> {
   return runAction(async () => {
     const session = await requirePermission('accounting.manage');
     const result = await prisma.$transaction(async (tx) => {
-      const existing = await tx.account.findMany({ select: { code: true } });
+      const existing = await tx.account.findMany({ select: { code: true, isSystem: true, isGroup: true } });
+      const byCode = new Map(existing.map((account) => [account.code, account]));
       const known = new Set(existing.map((account) => account.code));
       let created = 0;
+      let protectedCount = 0;
 
       // Parents must exist before children — the seed list is ordered by design.
       for (const seed of CHART_OF_ACCOUNTS) {
-        if (known.has(seed.code)) continue;
+        const present = byCode.get(seed.code);
+        if (present) {
+          // An account that maps to an automatic posting must never be deletable, even if it was
+          // created before that mapping existed.
+          if (seed.isSystem && !present.isSystem) {
+            await tx.account.update({ where: { code: seed.code }, data: { isSystem: true } });
+            protectedCount++;
+          }
+          continue;
+        }
         const parent = seed.parentCode
           ? await tx.account.findUnique({ where: { code: seed.parentCode }, select: { id: true } })
           : null;
@@ -51,15 +64,21 @@ export async function syncChartOfAccountsAction(): Promise<ActionResult<{ create
         action: 'accounting.chart_sync',
         entityType: 'Account',
         entityId: null,
-        summary: `Chart of accounts synchronised: ${created} account(s) created, ${known.size} already present`,
-        metadata: { created, existing: known.size },
+        summary: `Chart of accounts synchronised: ${created} account(s) created, ${protectedCount} system account(s) protected, ${known.size} already present`,
+        metadata: { created, protectedCount, existing: known.size },
       });
-      return { created, existing: known.size };
+      return { created, protectedCount, existing: known.size };
     });
 
     revalidatePath('/accounting');
     revalidatePath('/accounting/accounts');
-    return actionOk(result, result.created ? `Added ${result.created} account(s).` : 'The chart of accounts was already complete.');
+    const parts: string[] = [];
+    if (result.created) parts.push(`Added ${result.created} account(s)`);
+    if (result.protectedCount) parts.push(`protected ${result.protectedCount} newly mapped system account(s)`);
+    return actionOk(
+      result,
+      parts.length ? `${parts.join(' and ')}.` : 'The chart of accounts was already complete.',
+    );
   });
 }
 

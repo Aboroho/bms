@@ -144,6 +144,20 @@ Settings are policy, not decoration. Each one below is read by the module that e
 A withdrawal is refused if it would overdraw the chosen cash/bank account. Recorded at
 `/accounting/owner-movements`; each row keeps its own reason and links to its journal.
 
+### The chart of accounts has one meaning per code
+
+The seed upserts accounts by `code`, so two entries sharing a code do not create two accounts —
+the second silently overwrites the first's name and parent while keeping its type. Every report
+grouped by type is then quietly wrong. `tests/unit/chart-of-accounts.test.ts` enforces:
+
+- no duplicate codes anywhere in `CHART_OF_ACCOUNTS`;
+- each account lives in its conventional numeric block (1xxx assets, 2xxx liabilities, 3xxx
+  equity, 4xxx income, 5xxx expenses — `5030 Inventory Adjustment Gain` is an **expense** with a
+  credit balance, not income, because it reverses a stock loss);
+- every account the posting engine maps to via `ACC` exists **and** is flagged `isSystem`, so it
+  cannot be deleted or deactivated from `/accounting/accounts`;
+- `5000` is the expense *group*; the COGS account the engine debits is `5001`.
+
 ### The till is counted, not assumed
 
 A cash session (`/cash`) is one shift at one store's drawer. The rules that matter:

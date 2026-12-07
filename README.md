@@ -126,7 +126,7 @@ Every route in the sidebar exists and is functional:
 | Administration | stores, users, roles & permissions, audit trail, background jobs, settings, notifications, account |
 
 Numbers, not adjectives: **61 pages, 12 API handlers, 15 server-action files, 75 models,
-141 passing unit tests, `tsc` clean, `next build` clean.**
+147 passing unit tests, `tsc` clean, `next build` clean.**
 
 Deliberately **not** built yet (see `docs/IMPLEMENTATION_PROGRESS.md` §9): exchange swaps
 (`Exchange`, `ExchangeItem` — schema and posting rules exist, no screen), PDF documents, and the
@@ -163,7 +163,7 @@ If you change this system, keep these true:
 ## Testing
 
 ```bash
-npm test            # vitest, 141 tests, no database required
+npm test            # vitest, 147 tests, no database required
 npm run doctor      # preflight: env, Prisma engine, migrations, seed state
 npm run typecheck   # tsc --noEmit
 npm run verify:all  # schema SQL + typecheck + tests

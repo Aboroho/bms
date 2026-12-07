@@ -132,7 +132,7 @@ export async function profitAndLoss(range: ReportRange) {
   const netRevenue = roundMoney(totalIncome.minus(totalContra));
   const totalExpenses = roundMoney(expenses.reduce((a, r) => a.plus(r.balance), new Decimal(0)));
   const grossProfit = netRevenue.minus(
-    roundMoney(expenses.filter((e) => ['5000', '5010', '5020'].includes(e.code)).reduce((a, r) => a.plus(r.balance), new Decimal(0))),
+    roundMoney(expenses.filter((e) => ([ACC.COGS, ACC.COGS_DAMAGED, ACC.ADJUSTMENT_LOSS] as string[]).includes(e.code)).reduce((a, r) => a.plus(r.balance), new Decimal(0))),
   );
   const netProfit = roundMoney(netRevenue.minus(totalExpenses));
 
@@ -378,7 +378,7 @@ export async function storeProfitability(range: ReportRange) {
       storeId: store.id,
       store: store.name,
       revenue: pl.netRevenue,
-      cogs: roundMoney(pl.expenses.filter((e) => ['5000', '5010', '5020'].includes(e.code)).reduce((a, r) => a.plus(r.balance), new Decimal(0))),
+      cogs: roundMoney(pl.expenses.filter((e) => ([ACC.COGS, ACC.COGS_DAMAGED, ACC.ADJUSTMENT_LOSS] as string[]).includes(e.code)).reduce((a, r) => a.plus(r.balance), new Decimal(0))),
       expenses: pl.totalExpenses,
       netProfit: pl.netProfit,
       margin: pl.netRevenue.isZero() ? new Decimal(0) : roundMoney(pl.netProfit.dividedBy(pl.netRevenue).times(100)),
