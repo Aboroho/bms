@@ -1,0 +1,2081 @@
+// =====================================================================================
+// ROMS — Retail Operations Management System
+// Prisma schema — MySQL (existing database, single database, no database-per-store)
+// =====================================================================================
+// Conventions
+//  * All monetary values: DECIMAL(14, 2) mapped to Prisma.Decimal  (BDT base currency)
+//  * All quantities:      DECIMAL(12, 3) so fractional units are possible per variant UoM
+//  * Unit costs:          DECIMAL(14, 4) — weighted-average cost needs extra precision
+//  * Timestamps:          DateTime, stored in UTC. Business-day boundaries use the
+//                         configured business timezone (default Asia/Dhaka).
+//  * Primary keys:        CUID strings for business entities (safe to expose in URLs);
+//                         auto-increment big integers for append-only ledgers.
+//  * Deletes:             restricted. Historical ledgers (movements, journals, audit)
+//                         are never deleted; masters are soft-deactivated.
+// =====================================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// =====================================================================================
+// 1. AUTHENTICATION, AUTHORIZATION, USERS
+// =====================================================================================
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DISABLED
+}
+
+model User {
+  id             String     @id @default(cuid())
+  email          String     @unique @db.VarChar(191)
+  name           String     @db.VarChar(160)
+  passwordHash   String     @db.VarChar(255)
+  phone          String?    @db.VarChar(40)
+  status         UserStatus @default(ACTIVE)
+  mustChangePass Boolean    @default(false)
+  lastLoginAt    DateTime?
+  avatarUrl      String?    @db.VarChar(512)
+  /// Active store context chosen in the UI (nullable = all accessible stores)
+  defaultStoreId String?
+  defaultStore   Store?     @relation("UserDefaultStore", fields: [defaultStoreId], references: [id], onDelete: SetNull)
+  failedLogins   Int        @default(0)
+  lockedUntil    DateTime?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  roles            UserRole[]
+  sessions         Session[]
+  employee         Employee?
+  auditLogs        AuditLog[]
+  notifications    Notification[]
+  ordersCreated    Order[]              @relation("OrderCreatedBy")
+  orderStatusActor OrderStatusHistory[] @relation("OrderStatusActor")
+  jobRuns          JobRun[]
+  loginAttempts    LoginAttempt[]
+  stockAdjustments StockAdjustment[]
+  journalEntries   JournalEntry[]
+  cashMovements    CashMovement[]
+  storeAccess      StoreAccess[]
+
+  @@index([status])
+  @@index([defaultStoreId])
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(cuid())
+  code        String   @unique @db.VarChar(60)
+  name        String   @db.VarChar(120)
+  description String?  @db.VarChar(500)
+  isSystem    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  permissions RolePermission[]
+  users       UserRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(cuid())
+  code        String   @unique @db.VarChar(80)
+  module      String   @db.VarChar(60)
+  description String   @db.VarChar(255)
+  createdAt   DateTime @default(now())
+
+  roles RolePermission[]
+
+  @@index([module])
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  userId String
+  roleId String
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+/// Server-side sessions. The cookie carries a random token; only its SHA-256 hash is
+/// persisted so a database leak cannot be replayed as a valid session.
+model Session {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash     String    @unique @db.VarChar(128)
+  ipAddress     String?   @db.VarChar(64)
+  userAgent     String?   @db.VarChar(400)
+  activeStoreId String?
+  createdAt     DateTime  @default(now())
+  lastSeenAt    DateTime  @default(now())
+  expiresAt     DateTime
+  revokedAt     DateTime?
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+/// Rate limiting / brute-force protection for the login endpoint.
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  email     String   @db.VarChar(191)
+  ipAddress String?  @db.VarChar(64)
+  success   Boolean
+  reason    String?  @db.VarChar(120)
+  createdAt DateTime @default(now())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([email, createdAt])
+  @@index([ipAddress, createdAt])
+  @@map("login_attempts")
+}
+
+// =====================================================================================
+// 2. ORGANISATION: STORES, EMPLOYEES, SETTINGS
+// =====================================================================================
+
+enum StoreType {
+  RETAIL
+  OUTLET
+  WAREHOUSE
+  ONLINE
+}
+
+model Store {
+  id          String    @id @default(cuid())
+  code        String    @unique @db.VarChar(20)
+  name        String    @db.VarChar(120)
+  type        StoreType @default(RETAIL)
+  addressLine String?   @db.VarChar(255)
+  city        String?   @db.VarChar(80)
+  phone       String?   @db.VarChar(40)
+  email       String?   @db.VarChar(191)
+  isActive    Boolean   @default(true)
+  openedAt    DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  userAccess        StoreAccess[]
+  defaultForUsers   User[]              @relation("UserDefaultStore")
+  employees         Employee[]
+  inventory         InventoryBalance[]
+  movements         InventoryMovement[]
+  reservations      InventoryReservation[]
+  adjustments       StockAdjustment[]
+  transfersOut      StoreTransfer[]     @relation("TransferFromStore")
+  transfersIn       StoreTransfer[]     @relation("TransferToStore")
+  orders            Order[]
+  purchases         Purchase[]
+  expenses          Expense[]
+  journalEntries    JournalEntry[]
+  employeePayrolls  EmployeePayroll[]
+  cashMovements     CashMovement[]
+  cashSessions      CashSession[]
+  productionBatches ProductionBatch[]
+  counts            StockCount[]
+
+  @@index([isActive])
+  @@map("stores")
+}
+
+/// Explicit per-user store access (row-level authorization).
+/// Users holding `stores.access.all` bypass this list (checked server-side).
+model StoreAccess {
+  userId  String
+  storeId String
+  user    User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  store   Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@id([userId, storeId])
+  @@index([storeId])
+  @@map("store_access")
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  DAILY
+}
+
+model Employee {
+  id             String         @id @default(cuid())
+  code           String         @unique @db.VarChar(30)
+  userId         String?        @unique
+  user           User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  storeId        String?
+  store          Store?         @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  fullName       String         @db.VarChar(160)
+  phone          String?        @db.VarChar(40)
+  email          String?        @db.VarChar(191)
+  designation    String?        @db.VarChar(120)
+  employmentType EmploymentType @default(FULL_TIME)
+  monthlySalary  Decimal?       @db.Decimal(14, 2)
+  joinedAt       DateTime?
+  leftAt         DateTime?
+  isActive       Boolean        @default(true)
+  notes          String?        @db.Text
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  payrolls EmployeePayroll[]
+  expenses Expense[]
+
+  @@index([storeId])
+  @@index([isActive])
+  @@map("employees")
+}
+
+model EmployeePayroll {
+  id            String   @id @default(cuid())
+  employeeId    String
+  employee      Employee @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  storeId       String?
+  store         Store?   @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  periodStart   DateTime
+  periodEnd     DateTime
+  grossAmount   Decimal  @db.Decimal(14, 2)
+  deduction     Decimal  @default(0) @db.Decimal(14, 2)
+  netAmount     Decimal  @db.Decimal(14, 2)
+  paidAt        DateTime?
+  paymentMethod String?  @db.VarChar(40)
+  notes         String?  @db.Text
+  createdAt     DateTime @default(now())
+
+  @@unique([employeeId, periodStart, periodEnd])
+  @@index([storeId])
+  @@map("employee_payrolls")
+}
+
+/// Key/value business settings (one row per key) shared by the settings UI and services.
+model BusinessSetting {
+  key       String   @id @db.VarChar(80)
+  value     String   @db.Text
+  dataType  String   @default("string") @db.VarChar(20)
+  group     String   @default("general") @db.VarChar(40)
+  label     String   @db.VarChar(160)
+  updatedAt DateTime @updatedAt
+  updatedBy String?  @db.VarChar(191)
+
+  @@index([group])
+  @@map("business_settings")
+}
+
+model SalesChannel {
+  id        String   @id @default(cuid())
+  code      String   @unique @db.VarChar(40)
+  name      String   @db.VarChar(80)
+  isActive  Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  orders Order[]
+
+  @@map("sales_channels")
+}
+
+enum PaymentMethodKind {
+  CASH
+  BKASH
+  NAGAD
+  ROCKET
+  CARD
+  BANK_TRANSFER
+  COURIER_COD
+  OTHER
+}
+
+model PaymentMethod {
+  id        String            @id @default(cuid())
+  code      String            @unique @db.VarChar(40)
+  name      String            @db.VarChar(80)
+  kind      PaymentMethodKind @default(CASH)
+  isActive  Boolean           @default(true)
+  sortOrder Int               @default(0)
+  createdAt DateTime          @default(now())
+
+  payments      Payment[]
+  cashMovements CashMovement[]
+
+  @@map("payment_methods")
+}
+
+model ExpenseCategory {
+  id          String   @id @default(cuid())
+  code        String   @unique @db.VarChar(40)
+  name        String   @db.VarChar(80)
+  accountCode String   @db.VarChar(20)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  expenses Expense[]
+
+  @@map("expense_categories")
+}
+
+// =====================================================================================
+// 3. PRODUCT CATALOGUE
+// =====================================================================================
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+model Category {
+  id          String     @id @default(cuid())
+  name        String     @db.VarChar(120)
+  slug        String     @unique @db.VarChar(140)
+  parentId    String?
+  parent      Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children    Category[] @relation("CategoryTree")
+  description String?    @db.VarChar(500)
+  isActive    Boolean    @default(true)
+  sortOrder   Int        @default(0)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  products Product[]
+
+  @@index([parentId])
+  @@map("categories")
+}
+
+model Brand {
+  id        String   @id @default(cuid())
+  name      String   @db.VarChar(120)
+  slug      String   @unique @db.VarChar(140)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  products Product[]
+
+  @@map("brands")
+}
+
+/// Attribute definitions (Size, Colour, Material, ...). Variant values are stored as
+/// normalized rows so variant lookup and filtering stay indexable.
+model Attribute {
+  id        String   @id @default(cuid())
+  name      String   @unique @db.VarChar(60)
+  isActive  Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  values ProductVariantAttribute[]
+
+  @@map("attributes")
+}
+
+model Product {
+  id                String        @id @default(cuid())
+  sku               String        @unique @db.VarChar(64)
+  name              String        @db.VarChar(200)
+  slug              String        @unique @db.VarChar(220)
+  categoryId        String?
+  category          Category?     @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  brandId           String?
+  brand             Brand?        @relation(fields: [brandId], references: [id], onDelete: Restrict)
+  status            ProductStatus @default(ACTIVE)
+  description       String?       @db.Text
+  /// Base selling price (regular). Variants may override it.
+  basePrice         Decimal       @db.Decimal(14, 2)
+  /// Base discount price (optional). Variants may override it independently.
+  baseDiscountPrice Decimal?      @db.Decimal(14, 2)
+  baseCost          Decimal       @default(0) @db.Decimal(14, 4)
+  unitOfMeasure     String        @default("pcs") @db.VarChar(20)
+  lowStockAlert     Decimal?      @db.Decimal(12, 3)
+  isActive          Boolean       @default(true)
+  hasVariants       Boolean       @default(false)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  createdById       String?
+
+  variants ProductVariant[]
+  images   ProductImage[]
+
+  @@index([categoryId])
+  @@index([brandId])
+  @@index([status, isActive])
+  @@index([name])
+  @@map("products")
+}
+
+model ProductVariant {
+  id      String  @id @default(cuid())
+  productId String
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  /// Unique across the catalogue — the operational identifier.
+  sku     String  @unique @db.VarChar(64)
+  /// Human readable variant name, e.g. "Red / XL".
+  name    String? @db.VarChar(160)
+  /// NULL means "inherit from product".
+  priceOverride         Decimal? @db.Decimal(14, 2)
+  /// Independently inheritable: the discount price may be overridden even when
+  /// the regular price is not (and vice-versa).
+  discountPriceOverride Decimal? @db.Decimal(14, 2)
+  costOverride          Decimal? @db.Decimal(14, 4)
+  barcode               String?  @unique @db.VarChar(80)
+  weightGrams           Int?
+  isActive              Boolean  @default(true)
+  sortOrder             Int      @default(0)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  attributes      ProductVariantAttribute[]
+  inventory       InventoryBalance[]
+  movements       InventoryMovement[]
+  reservations    InventoryReservation[]
+  orderItems      OrderItem[]
+  purchaseItems   PurchaseItem[]
+  transferItems   StoreTransferItem[]
+  returnItems     ReturnItem[]
+  exchangeItems   ExchangeItem[]
+  adjustmentItems StockAdjustmentItem[]
+  countItems      StockCountItem[]
+  batchOutputs    ProductionBatchOutput[]
+
+  @@index([productId])
+  @@index([isActive])
+  @@map("product_variants")
+}
+
+model ProductVariantAttribute {
+  variantId   String
+  variant     ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  attributeId String
+  attribute   Attribute      @relation(fields: [attributeId], references: [id], onDelete: Restrict)
+  value       String         @db.VarChar(120)
+  sortOrder   Int            @default(0)
+
+  @@id([variantId, attributeId])
+  @@index([attributeId])
+  @@map("product_variant_attributes")
+}
+
+enum MediaKind {
+  PRODUCT
+  RETURN_EVIDENCE
+  RECEIPT
+  OTHER
+}
+
+/// Unified file metadata. Bytes live on the configured storage driver (local disk
+/// outside the repo, or an external URL) — never inside MySQL.
+model MediaFile {
+  id            String    @id @default(cuid())
+  kind          MediaKind @default(PRODUCT)
+  storageDriver String    @default("local") @db.VarChar(20)
+  storageKey    String?   @db.VarChar(400)
+  externalUrl   String?   @db.VarChar(600)
+  mimeType      String    @db.VarChar(100)
+  byteSize      Int
+  width         Int?
+  height        Int?
+  checksum      String?   @db.VarChar(64)
+  originalName  String?   @db.VarChar(255)
+  uploadedById  String?
+  isDeleted     Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+
+  productImages ProductImage[]
+
+  @@index([kind])
+  @@index([isDeleted])
+  @@map("media_files")
+}
+
+model ProductImage {
+  id          String     @id @default(cuid())
+  productId   String
+  product     Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  mediaFileId String?
+  mediaFile   MediaFile? @relation(fields: [mediaFileId], references: [id], onDelete: SetNull)
+  externalUrl String?    @db.VarChar(600)
+  altText     String?    @db.VarChar(200)
+  sortOrder   Int        @default(0)
+  isPrimary   Boolean    @default(false)
+  createdAt   DateTime   @default(now())
+
+  @@index([productId, sortOrder])
+  @@map("product_images")
+}
+
+// =====================================================================================
+// 4. INVENTORY
+// =====================================================================================
+// Single source of truth per (store, variant):
+//   quantityOnHand     — physical units present in the store
+//   quantityReserved   — committed to active orders but not yet dispatched
+//   quantityAvailable  = onHand - reserved - heldByCourier (never negative; service-enforced)
+// Damaged and awaiting-inspection units are tracked in their own bins and are *never*
+// added on top of onHand (they are moved out of onHand when they become damaged).
+
+model InventoryBalance {
+  id        String         @id @default(cuid())
+  storeId   String
+  store     Store          @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  variantId String
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  quantityOnHand             Decimal @default(0) @db.Decimal(12, 3)
+  quantityReserved           Decimal @default(0) @db.Decimal(12, 3)
+  quantityInTransit          Decimal @default(0) @db.Decimal(12, 3)
+  quantityDamaged            Decimal @default(0) @db.Decimal(12, 3)
+  quantityAwaitingInspection Decimal @default(0) @db.Decimal(12, 3)
+
+  /// Weighted average cost per (store, variant).
+  weightedAvgCost Decimal @default(0) @db.Decimal(14, 4)
+  /// quantityOnHand * weightedAvgCost, maintained by the inventory services.
+  inventoryValue  Decimal @default(0) @db.Decimal(14, 2)
+
+  lastMovementAt DateTime?
+  updatedAt      DateTime @updatedAt
+  createdAt      DateTime @default(now())
+
+  @@unique([storeId, variantId])
+  @@index([variantId])
+  @@map("inventory_balances")
+}
+
+enum InventoryMovementType {
+  PURCHASE_RECEIPT
+  SALE_RESERVED
+  SALE_RELEASED
+  COURIER_DISPATCH
+  SALE_DELIVERED
+  SALE_CANCELLED
+  CUSTOMER_RETURN
+  RETURN_RESTOCK
+  RETURN_DAMAGED
+  TRANSFER_OUT
+  TRANSFER_IN
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  DAMAGE_WRITE_OFF
+  OPENING_BALANCE
+  PRODUCTION_IN
+  PRODUCTION_CONSUMED
+  STOCK_COUNT_CORRECTION
+}
+
+enum InventoryBin {
+  ON_HAND
+  RESERVED
+  IN_TRANSIT
+  DAMAGED
+  AWAITING_INSPECTION
+  HELD_BY_COURIER
+}
+
+/// Append-only inventory ledger: every balance change has a movement row.
+model InventoryMovement {
+  id        BigInt           @id @default(autoincrement())
+  storeId   String
+  store     Store            @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  variantId String
+  variant   ProductVariant   @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  type      InventoryMovementType
+  fromBin   InventoryBin?    @default(ON_HAND)
+  toBin     InventoryBin?    @default(ON_HAND)
+
+  quantity       Decimal @db.Decimal(12, 3)
+  quantityBefore Decimal @db.Decimal(12, 3)
+  quantityAfter  Decimal @db.Decimal(12, 3)
+
+  unitCost  Decimal? @db.Decimal(14, 4)
+  totalCost Decimal? @db.Decimal(14, 2)
+  wacBefore Decimal? @db.Decimal(14, 4)
+  wacAfter  Decimal? @db.Decimal(14, 4)
+
+  referenceType String?               @db.VarChar(40)
+  referenceId   String?               @db.VarChar(40)
+  orderId       String?
+  order         Order?                @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  purchaseId    String?
+  purchase      Purchase?             @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
+  transferId    String?
+  transfer      StoreTransfer?        @relation(fields: [transferId], references: [id], onDelete: SetNull)
+  adjustmentId  String?
+  adjustment    StockAdjustment?      @relation(fields: [adjustmentId], references: [id], onDelete: SetNull)
+  returnId      String?
+  returnRecord  Return?               @relation(fields: [returnId], references: [id], onDelete: SetNull)
+  countLineId   String?
+  countLine     StockCountItem?       @relation(fields: [countLineId], references: [id], onDelete: SetNull)
+
+  notes         String?   @db.VarChar(400)
+  performedById String?
+  createdAt     DateTime  @default(now())
+
+  @@index([storeId, variantId, createdAt])
+  @@index([variantId, createdAt])
+  @@index([referenceType, referenceId])
+  @@index([orderId])
+  @@index([purchaseId])
+  @@index([type, createdAt])
+  @@map("inventory_movements")
+}
+
+enum ReservationStatus {
+  ACTIVE
+  RELEASED
+  CONSUMED
+  CANCELLED
+}
+
+/// A reservation ties stock to a specific order line; it is what makes "available
+/// stock" truthful and prevents overselling under concurrency.
+model InventoryReservation {
+  id          String         @id @default(cuid())
+  storeId     String
+  store       Store          @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  variantId   String
+  variant     ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  orderId     String
+  order       Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderItemId String?
+  orderItem   OrderItem?     @relation(fields: [orderItemId], references: [id], onDelete: SetNull)
+
+  quantity    Decimal           @db.Decimal(12, 3)
+  releasedQty Decimal           @default(0) @db.Decimal(12, 3)
+  consumedQty Decimal           @default(0) @db.Decimal(12, 3)
+  status      ReservationStatus @default(ACTIVE)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@index([orderId])
+  @@index([storeId, variantId, status])
+  @@index([status, createdAt])
+  @@map("inventory_reservations")
+}
+
+/// Stock physically with the courier (dispatched, not yet delivered/returned).
+/// Kept separate from onHand so physical stock and courier custody reconcile.
+model CourierHeldStock {
+  id            String             @id @default(cuid())
+  storeId       String
+  variantId     String
+  consignmentId String
+  consignment   CourierConsignment @relation(fields: [consignmentId], references: [id], onDelete: Cascade)
+  quantity      Decimal            @db.Decimal(12, 3)
+  unitCost      Decimal            @db.Decimal(14, 4)
+  createdAt     DateTime           @default(now())
+  releasedAt    DateTime?
+
+  @@index([storeId, variantId])
+  @@index([consignmentId])
+  @@map("courier_held_stock")
+}
+
+enum AdjustmentReason {
+  DAMAGE
+  LOSS
+  THEFT
+  EXPIRY
+  FOUND
+  DATA_CORRECTION
+  SUPPLIER_SHORTAGE
+  OTHER
+}
+
+model StockAdjustment {
+  id            String           @id @default(cuid())
+  reference     String           @unique @db.VarChar(40)
+  storeId       String
+  store         Store            @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  reason        AdjustmentReason
+  notes         String?          @db.Text
+  status        String           @default("POSTED") @db.VarChar(20)
+  totalValue    Decimal          @default(0) @db.Decimal(14, 2)
+  performedById String?
+  performedBy   User?            @relation(fields: [performedById], references: [id], onDelete: SetNull)
+  postedAt      DateTime         @default(now())
+  createdAt     DateTime         @default(now())
+
+  items     StockAdjustmentItem[]
+  movements InventoryMovement[]
+
+  @@index([storeId, postedAt])
+  @@map("stock_adjustments")
+}
+
+model StockAdjustmentItem {
+  id           String          @id @default(cuid())
+  adjustmentId String
+  adjustment   StockAdjustment @relation(fields: [adjustmentId], references: [id], onDelete: Cascade)
+  variantId    String
+  variant      ProductVariant  @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  bin          InventoryBin    @default(ON_HAND)
+  quantity     Decimal         @db.Decimal(12, 3)
+  unitCost     Decimal         @db.Decimal(14, 4)
+  lineValue    Decimal         @db.Decimal(14, 2)
+
+  @@index([adjustmentId])
+  @@index([variantId])
+  @@map("stock_adjustment_items")
+}
+
+enum TransferStatus {
+  DRAFT
+  DISPATCHED
+  RECEIVED
+  CANCELLED
+}
+
+model StoreTransfer {
+  id             String         @id @default(cuid())
+  reference      String         @unique @db.VarChar(40)
+  fromStoreId    String
+  fromStore      Store          @relation("TransferFromStore", fields: [fromStoreId], references: [id], onDelete: Restrict)
+  toStoreId      String
+  toStore        Store          @relation("TransferToStore", fields: [toStoreId], references: [id], onDelete: Restrict)
+  status         TransferStatus @default(DRAFT)
+  notes          String?        @db.Text
+  totalValue     Decimal        @default(0) @db.Decimal(14, 2)
+  dispatchedAt   DateTime?
+  receivedAt     DateTime?
+  dispatchedById String?
+  receivedById   String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  items     StoreTransferItem[]
+  movements InventoryMovement[]
+
+  @@index([fromStoreId, status])
+  @@index([toStoreId, status])
+  @@map("store_transfers")
+}
+
+model StoreTransferItem {
+  id         String         @id @default(cuid())
+  transferId String
+  transfer   StoreTransfer  @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  variantId  String
+  variant    ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  quantity   Decimal        @db.Decimal(12, 3)
+  unitCost   Decimal        @db.Decimal(14, 4)
+  lineValue  Decimal        @db.Decimal(14, 2)
+
+  @@index([transferId])
+  @@index([variantId])
+  @@map("store_transfer_items")
+}
+
+enum StockCountStatus {
+  DRAFT
+  POSTED
+  CANCELLED
+}
+
+model StockCount {
+  id          String           @id @default(cuid())
+  reference   String           @unique @db.VarChar(40)
+  storeId     String
+  store       Store            @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  status      StockCountStatus @default(DRAFT)
+  countedAt   DateTime         @default(now())
+  postedAt    DateTime?
+  notes       String?          @db.Text
+  createdById String?
+  createdAt   DateTime         @default(now())
+
+  items StockCountItem[]
+
+  @@index([storeId, status])
+  @@map("stock_counts")
+}
+
+model StockCountItem {
+  id         String         @id @default(cuid())
+  countId    String
+  count      StockCount     @relation(fields: [countId], references: [id], onDelete: Cascade)
+  variantId  String
+  variant    ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  systemQty  Decimal        @db.Decimal(12, 3)
+  countedQty Decimal        @db.Decimal(12, 3)
+  variance   Decimal        @db.Decimal(12, 3)
+
+  movements InventoryMovement[]
+
+  @@index([countId])
+  @@index([variantId])
+  @@map("stock_count_items")
+}
+
+/// Light manufacturing / repacking (bundles, gift packs). Consumes components and
+/// produces outputs at the weighted average cost of the consumed components.
+model ProductionBatch {
+  id             String   @id @default(cuid())
+  reference      String   @unique @db.VarChar(40)
+  storeId        String
+  store          Store    @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  status         String   @default("POSTED") @db.VarChar(20)
+  totalInputCost Decimal  @default(0) @db.Decimal(14, 2)
+  notes          String?  @db.Text
+  producedAt     DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  inputs  ProductionBatchInput[]
+  outputs ProductionBatchOutput[]
+
+  @@index([storeId, producedAt])
+  @@map("production_batches")
+}
+
+model ProductionBatchInput {
+  id        String          @id @default(cuid())
+  batchId   String
+  batch     ProductionBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  variantId String
+  quantity  Decimal         @db.Decimal(12, 3)
+  unitCost  Decimal         @db.Decimal(14, 4)
+  lineCost  Decimal         @db.Decimal(14, 2)
+
+  @@index([batchId])
+  @@map("production_batch_inputs")
+}
+
+model ProductionBatchOutput {
+  id        String          @id @default(cuid())
+  batchId   String
+  batch     ProductionBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  variantId String
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  quantity  Decimal         @db.Decimal(12, 3)
+  unitCost  Decimal         @db.Decimal(14, 4)
+  lineCost  Decimal         @db.Decimal(14, 2)
+
+  @@index([batchId])
+  @@map("production_batch_outputs")
+}
+
+// =====================================================================================
+// 5. SUPPLIERS AND PURCHASING
+// =====================================================================================
+
+model Supplier {
+  id               String   @id @default(cuid())
+  code             String   @unique @db.VarChar(30)
+  name             String   @db.VarChar(160)
+  contactPerson    String?  @db.VarChar(120)
+  phone            String?  @db.VarChar(40)
+  email            String?  @db.VarChar(191)
+  addressLine      String?  @db.VarChar(255)
+  city             String?  @db.VarChar(80)
+  paymentTermsDays Int      @default(0)
+  openingBalance   Decimal  @default(0) @db.Decimal(14, 2)
+  isActive         Boolean  @default(true)
+  notes            String?  @db.Text
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  purchases Purchase[]
+  payments  SupplierPayment[]
+  expenses  Expense[]
+
+  @@index([isActive])
+  @@index([name])
+  @@map("suppliers")
+}
+
+enum PurchaseStatus {
+  DRAFT
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+model Purchase {
+  id                String         @id @default(cuid())
+  reference         String         @unique @db.VarChar(40)
+  supplierId        String
+  supplier          Supplier       @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  storeId           String
+  store             Store          @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  status            PurchaseStatus @default(DRAFT)
+  supplierInvoiceNo String?        @db.VarChar(80)
+  orderDate         DateTime       @default(now())
+  expectedDate      DateTime?
+  receivedAt        DateTime?
+  subtotal          Decimal        @default(0) @db.Decimal(14, 2)
+  discountTotal     Decimal        @default(0) @db.Decimal(14, 2)
+  /// Inbound charges (transport, duty, handling) allocated across lines.
+  otherChargesTotal Decimal        @default(0) @db.Decimal(14, 2)
+  grandTotal        Decimal        @default(0) @db.Decimal(14, 2)
+  paidTotal         Decimal        @default(0) @db.Decimal(14, 2)
+  notes             String?        @db.Text
+  createdById       String?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  items     PurchaseItem[]
+  charges   PurchaseCharge[]
+  receipts  PurchaseReceipt[]
+  payments  SupplierPayment[]
+  movements InventoryMovement[]
+  journals  JournalEntry[]
+
+  @@index([supplierId, status])
+  @@index([storeId, orderDate])
+  @@map("purchases")
+}
+
+model PurchaseItem {
+  id              String   @id @default(cuid())
+  purchaseId      String
+  purchase        Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  variantId       String
+  variant         ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  /// Snapshot fields
+  description     String   @db.VarChar(200)
+  sku             String   @db.VarChar(64)
+  quantity        Decimal  @db.Decimal(12, 3)
+  unitCost        Decimal  @db.Decimal(14, 4)
+  lineSubtotal    Decimal  @db.Decimal(14, 2)
+  discount        Decimal  @default(0) @db.Decimal(14, 2)
+  /// Proportional share of purchase-level otherCharges
+  allocatedCharge Decimal  @default(0) @db.Decimal(14, 2)
+  /// Landed unit cost = (lineSubtotal - discount + allocatedCharge) / quantity
+  landedUnitCost  Decimal  @db.Decimal(14, 4)
+  receivedQuantity Decimal @default(0) @db.Decimal(12, 3)
+
+  receiptItems PurchaseReceiptItem[]
+
+  @@index([purchaseId])
+  @@index([variantId])
+  @@map("purchase_items")
+}
+
+model PurchaseCharge {
+  id          String   @id @default(cuid())
+  purchaseId  String
+  purchase    Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  name        String   @db.VarChar(120)
+  amount      Decimal  @db.Decimal(14, 2)
+  accountCode String   @default("5240") @db.VarChar(20)
+
+  @@index([purchaseId])
+  @@map("purchase_charges")
+}
+
+model PurchaseReceipt {
+  id           String   @id @default(cuid())
+  reference    String   @unique @db.VarChar(40)
+  purchaseId   String
+  purchase     Purchase @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  receivedAt   DateTime @default(now())
+  receivedById String?
+  notes        String?  @db.Text
+  createdAt    DateTime @default(now())
+
+  items PurchaseReceiptItem[]
+
+  @@index([purchaseId])
+  @@map("purchase_receipts")
+}
+
+model PurchaseReceiptItem {
+  id             String          @id @default(cuid())
+  receiptId      String
+  receipt        PurchaseReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  purchaseItemId String
+  purchaseItem   PurchaseItem    @relation(fields: [purchaseItemId], references: [id], onDelete: Restrict)
+  quantity       Decimal         @db.Decimal(12, 3)
+  unitCost       Decimal         @db.Decimal(14, 4)
+
+  @@index([receiptId])
+  @@map("purchase_receipt_items")
+}
+
+model SupplierPayment {
+  id             String   @id @default(cuid())
+  reference      String   @unique @db.VarChar(40)
+  supplierId     String
+  supplier       Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  purchaseId     String?
+  purchase       Purchase? @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
+  amount         Decimal  @db.Decimal(14, 2)
+  paymentMethod  String   @default("CASH") @db.VarChar(40)
+  paidAt         DateTime @default(now())
+  accountCode    String   @default("1010") @db.VarChar(20)
+  externalRef    String?  @db.VarChar(80)
+  notes          String?  @db.Text
+  createdAt      DateTime @default(now())
+
+  @@index([supplierId, paidAt])
+  @@index([purchaseId])
+  @@map("supplier_payments")
+}
+
+// =====================================================================================
+// 6. CUSTOMERS
+// =====================================================================================
+
+model Customer {
+  id          String   @id @default(cuid())
+  code        String   @unique @db.VarChar(30)
+  name        String   @db.VarChar(160)
+  phone       String   @unique @db.VarChar(40)
+  altPhone    String?  @db.VarChar(40)
+  email       String?  @db.VarChar(191)
+  addressLine String?  @db.VarChar(255)
+  area        String?  @db.VarChar(120)
+  city        String?  @db.VarChar(80)
+  district    String?  @db.VarChar(80)
+  postcode    String?  @db.VarChar(20)
+  notes       String?  @db.Text
+  totalOrders Int      @default(0)
+  totalSpent  Decimal  @default(0) @db.Decimal(14, 2)
+  isBlocked   Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  orders  Order[]
+  returns Return[]
+
+  @@index([name])
+  @@index([isActive])
+  @@map("customers")
+}
+
+// =====================================================================================
+// 7. ORDERS
+// =====================================================================================
+// Four orthogonal status dimensions are deliberately separate:
+//   status          — order lifecycle (internal workflow)
+//   courierStatus   — provider-reported courier state (never mixed with overrides)
+//   paymentStatus   — money side (unpaid / COD collected / refunded)
+//   inventoryStatus — stock side (reserved / held by courier / returned)
+
+enum OrderType {
+  ONLINE
+  IN_STORE
+  PREORDER
+}
+
+enum OrderStatus {
+  DRAFT
+  ON_HOLD
+  CONFIRMED
+  PENDING_DISPATCH
+  DISPATCHED
+  DELIVERED
+  PARTIALLY_DELIVERED
+  RETURN_REQUESTED
+  RETURNED
+  CANCELLED
+}
+
+enum CourierStatusValue {
+  NOT_SUBMITTED
+  SUBMITTING
+  SUBMISSION_FAILED
+  SUBMITTED
+  IN_REVIEW
+  PENDING
+  DELIVERED
+  PARTIAL_DELIVERED
+  CANCELLED
+  HOLD
+  RETURNED
+  UNKNOWN
+}
+
+enum PaymentStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+  COD_PENDING
+  COD_COLLECTED_UNSETTLED
+  COD_SETTLED
+  REFUND_PENDING
+  PARTIALLY_REFUNDED
+  REFUNDED
+}
+
+enum InventoryStatus {
+  NOT_ALLOCATED
+  PARTIALLY_RESERVED
+  RESERVED
+  DISPATCHED
+  DELIVERED
+  RETURNED
+  RESTOCKED
+  RELEASED
+}
+
+model Order {
+  id             String        @id @default(cuid())
+  orderNumber    String        @unique @db.VarChar(30)
+  storeId        String
+  store          Store         @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  customerId     String?
+  customer       Customer?     @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  orderType      OrderType     @default(ONLINE)
+  salesChannelId String?
+  salesChannel   SalesChannel? @relation(fields: [salesChannelId], references: [id], onDelete: SetNull)
+
+  status          OrderStatus         @default(DRAFT)
+  courierStatus   CourierStatusValue  @default(NOT_SUBMITTED)
+  paymentStatus   PaymentStatus       @default(UNPAID)
+  inventoryStatus InventoryStatus     @default(NOT_ALLOCATED)
+
+  /// Customer snapshot (preserved even when the customer record changes)
+  customerName     String  @db.VarChar(160)
+  customerPhone    String  @db.VarChar(40)
+  customerEmail    String? @db.VarChar(191)
+  shippingAddress  String? @db.VarChar(500)
+  shippingArea     String? @db.VarChar(120)
+  shippingCity     String? @db.VarChar(80)
+  shippingDistrict String? @db.VarChar(80)
+  shippingPostcode String? @db.VarChar(20)
+
+  subtotal       Decimal @default(0) @db.Decimal(14, 2)
+  discountTotal  Decimal @default(0) @db.Decimal(14, 2)
+  deliveryCharge Decimal @default(0) @db.Decimal(14, 2)
+  /// Cash-collection fee charged by the courier — a business expense, not revenue.
+  codCharge      Decimal @default(0) @db.Decimal(14, 2)
+  grandTotal     Decimal @default(0) @db.Decimal(14, 2)
+  paidTotal      Decimal @default(0) @db.Decimal(14, 2)
+  refundedTotal  Decimal @default(0) @db.Decimal(14, 2)
+
+  /// Cost of goods sold snapshot taken at delivery (sum of line cogsAmount)
+  cogsTotal       Decimal @default(0) @db.Decimal(14, 2)
+  /// Recognised sales net of returns
+  recognisedSales Decimal @default(0) @db.Decimal(14, 2)
+
+  internalNotes      String? @db.Text
+  customerNotes      String? @db.Text
+  cancellationReason String? @db.VarChar(400)
+  overrideReason     String? @db.VarChar(400)
+
+  createdById String?
+  createdBy   User?   @relation("OrderCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  confirmedAt DateTime?
+  dispatchedAt DateTime?
+  deliveredAt DateTime?
+  cancelledAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  items         OrderItem[]
+  discounts     OrderDiscount[]
+  statusHistory OrderStatusHistory[]
+  reservations  InventoryReservation[]
+  movements     InventoryMovement[]
+  consignment   CourierConsignment?
+  payments      PaymentAllocation[]
+  returnRecords Return[]
+  exchanges     Exchange[]
+  refunds       Refund[]
+  journals      JournalEntry[]
+  notifications Notification[]
+
+  @@index([storeId, status])
+  @@index([customerId])
+  @@index([courierStatus])
+  @@index([paymentStatus])
+  @@index([createdAt])
+  @@index([customerPhone])
+  @@map("orders")
+}
+
+model OrderItem {
+  id      String @id @default(cuid())
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variantId String
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  /// Immutable snapshots so history survives product edits and archiving
+  productName        String  @db.VarChar(200)
+  variantName        String? @db.VarChar(160)
+  sku                String  @db.VarChar(64)
+  attributesSnapshot String? @db.VarChar(400)
+  imageUrl           String? @db.VarChar(600)
+
+  quantity           Decimal @db.Decimal(12, 3)
+  /// List unit price before any discount
+  unitPrice          Decimal @db.Decimal(14, 2)
+  /// Unit price actually charged (after variant discount price)
+  effectiveUnitPrice Decimal @db.Decimal(14, 2)
+  lineDiscountTotal  Decimal @default(0) @db.Decimal(14, 2)
+  /// Proportional share of order-level discount allocated to this line
+  allocatedOrderDiscount Decimal @default(0) @db.Decimal(14, 2)
+  lineTotal          Decimal @db.Decimal(14, 2)
+
+  /// Cost basis snapshot used for COGS recognition at delivery
+  costBasisUnit Decimal @default(0) @db.Decimal(14, 4)
+  cogsAmount    Decimal @default(0) @db.Decimal(14, 2)
+
+  deliveredQuantity Decimal @default(0) @db.Decimal(12, 3)
+  returnedQuantity  Decimal @default(0) @db.Decimal(12, 3)
+  reservedQuantity  Decimal @default(0) @db.Decimal(12, 3)
+  heldQuantity      Decimal @default(0) @db.Decimal(12, 3)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  returnItems   ReturnItem[]
+  exchangeItems ExchangeItem[]
+  reservations  InventoryReservation[]
+
+  @@index([orderId])
+  @@index([variantId])
+  @@map("order_items")
+}
+
+enum DiscountType {
+  FIXED
+  PERCENTAGE
+}
+
+model OrderDiscount {
+  id          String       @id @default(cuid())
+  orderId     String
+  order       Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  type        DiscountType
+  /// Percentage value or fixed amount
+  value       Decimal      @db.Decimal(14, 2)
+  /// Resolved amount actually applied
+  amount      Decimal      @db.Decimal(14, 2)
+  reason      String?      @db.VarChar(200)
+  appliedById String?
+  createdAt   DateTime     @default(now())
+
+  @@index([orderId])
+  @@map("order_discounts")
+}
+
+model OrderStatusHistory {
+  id         BigInt   @id @default(autoincrement())
+  orderId    String
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  dimension  String   @db.VarChar(30)
+  fromStatus String?  @db.VarChar(40)
+  toStatus   String   @db.VarChar(40)
+  reason     String?  @db.VarChar(400)
+  isOverride Boolean  @default(false)
+  actorId    String?
+  actor      User?    @relation("OrderStatusActor", fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt  DateTime @default(now())
+
+  @@index([orderId, createdAt])
+  @@map("order_status_history")
+}
+
+// =====================================================================================
+// 8. PAYMENTS AND SETTLEMENTS
+// =====================================================================================
+
+enum PaymentSource {
+  MANUAL
+  COURIER_COD
+  GATEWAY
+  IN_STORE
+}
+
+model Payment {
+  id              String        @id @default(cuid())
+  reference       String        @unique @db.VarChar(40)
+  source          PaymentSource @default(MANUAL)
+  paymentMethodId String?
+  paymentMethod   PaymentMethod? @relation(fields: [paymentMethodId], references: [id], onDelete: SetNull)
+  amount          Decimal       @db.Decimal(14, 2)
+  receivedAt      DateTime      @default(now())
+  payerName       String?       @db.VarChar(160)
+  payerPhone      String?       @db.VarChar(40)
+  transactionRef  String?       @db.VarChar(120)
+  notes           String?       @db.Text
+  /// For courier payments: the provider payment id. Unique per source so that
+  /// re-synchronising the same provider payment cannot create a second receipt.
+  providerPaymentId String?     @db.VarChar(80)
+  receiptMediaId  String?
+  createdById     String?
+  createdAt       DateTime      @default(now())
+
+  allocations    PaymentAllocation[]
+  courierPayment CourierPayment?
+
+  @@unique([source, providerPaymentId])
+  @@index([receivedAt])
+  @@map("payments")
+}
+
+/// Allocation of one payment across many orders (a courier COD payment can cover
+/// several orders, a bank transfer may pay several invoices).
+model PaymentAllocation {
+  id        String   @id @default(cuid())
+  paymentId String
+  payment   Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  amount    Decimal  @db.Decimal(14, 2)
+  createdAt DateTime @default(now())
+
+  @@unique([paymentId, orderId])
+  @@index([orderId])
+  @@map("payment_allocations")
+}
+
+model CashSession {
+  id           String   @id @default(cuid())
+  storeId      String
+  store        Store    @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  openedAt     DateTime @default(now())
+  closedAt     DateTime?
+  openingFloat Decimal  @default(0) @db.Decimal(14, 2)
+  countedCash  Decimal? @db.Decimal(14, 2)
+  expectedCash Decimal? @db.Decimal(14, 2)
+  variance     Decimal? @db.Decimal(14, 2)
+  openedById   String?
+  closedById   String?
+  notes        String?  @db.Text
+
+  movements CashMovement[]
+
+  @@index([storeId, openedAt])
+  @@map("cash_sessions")
+}
+
+enum CashDirection {
+  IN
+  OUT
+}
+
+model CashMovement {
+  id              String        @id @default(cuid())
+  storeId         String
+  store           Store         @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  sessionId       String?
+  session         CashSession?  @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  paymentMethodId String?
+  paymentMethod   PaymentMethod? @relation(fields: [paymentMethodId], references: [id], onDelete: SetNull)
+  direction       CashDirection
+  amount          Decimal       @db.Decimal(14, 2)
+  referenceType   String?       @db.VarChar(40)
+  referenceId     String?       @db.VarChar(40)
+  notes           String?       @db.VarChar(400)
+  recordedById    String?
+  recordedBy      User?         @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+  createdAt       DateTime      @default(now())
+
+  @@index([storeId, createdAt])
+  @@map("cash_movements")
+}
+
+// =====================================================================================
+// 9. COURIER (Steadfast)
+// =====================================================================================
+
+enum ConsignmentState {
+  PENDING_SUBMIT
+  SUBMITTING
+  SUBMITTED
+  /// Outcome ambiguous or provider unavailable — a human must verify before retrying.
+  NEEDS_REVIEW
+  FAILED
+  CANCELLED
+}
+
+model CourierConsignment {
+  id               String @id @default(cuid())
+  orderId          String @unique
+  order            Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  provider         String @default("steadfast") @db.VarChar(40)
+  /// Provider identifiers
+  consignmentId    String? @db.VarChar(80)
+  trackingCode     String? @db.VarChar(80)
+  invoiceRef       String? @db.VarChar(80)
+  recipientName    String? @db.VarChar(160)
+  recipientPhone   String? @db.VarChar(40)
+  recipientAddress String? @db.VarChar(500)
+  codAmount        Decimal? @db.Decimal(14, 2)
+  /// Our submission lifecycle
+  state            ConsignmentState @default(PENDING_SUBMIT)
+  /// Raw provider status text, preserved verbatim (administrator overrides never
+  /// overwrite this column — they are stored separately).
+  providerStatus   String? @db.VarChar(80)
+  providerStatusRaw Json?
+  providerStatusAt DateTime?
+  manualStatusOverride String? @db.VarChar(80)
+  manualOverrideReason String? @db.VarChar(400)
+  manualOverrideAt     DateTime?
+  manualOverrideById   String?
+
+  submittedAt       DateTime?
+  lastSyncedAt      DateTime?
+  deliveryCharge    Decimal? @db.Decimal(14, 2)
+  codCharge         Decimal? @db.Decimal(14, 2)
+  totalFee          Decimal? @db.Decimal(14, 2)
+  notes             String?  @db.Text
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  attempts           CourierSubmissionAttempt[]
+  syncLogs           CourierSyncLog[]
+  heldStock          CourierHeldStock[]
+  courierPaymentOrders CourierPaymentOrder[]
+
+  @@unique([provider, consignmentId])
+  @@unique([provider, trackingCode])
+  @@index([providerStatus])
+  @@index([lastSyncedAt])
+  @@map("courier_consignments")
+}
+
+model CourierSubmissionAttempt {
+  id               String             @id @default(cuid())
+  consignmentId    String
+  consignment      CourierConsignment @relation(fields: [consignmentId], references: [id], onDelete: Cascade)
+  attemptNo        Int
+  requestPayload   Json?
+  responsePayload  Json?
+  httpStatus       Int?
+  success          Boolean            @default(false)
+  /// TIMEOUT means the outcome is unknown — the order must be reconciled (not
+  /// blindly retried) before a new consignment is created.
+  outcome          String             @default("PENDING") @db.VarChar(20)
+  errorMessage     String?            @db.VarChar(1000)
+  durationMs       Int?
+  actorId          String?
+  createdAt        DateTime           @default(now())
+
+  @@index([consignmentId, attemptNo])
+  @@map("courier_submission_attempts")
+}
+
+model CourierSyncLog {
+  id            String              @id @default(cuid())
+  kind          String              @db.VarChar(40)
+  consignmentId String?
+  consignment   CourierConsignment? @relation(fields: [consignmentId], references: [id], onDelete: SetNull)
+  orderId       String?
+  success       Boolean             @default(false)
+  message       String?             @db.VarChar(1000)
+  payload       Json?
+  createdAt     DateTime            @default(now())
+
+  @@index([kind, createdAt])
+  @@index([orderId])
+  @@map("courier_sync_logs")
+}
+
+enum CourierPaymentStatus {
+  RECEIVED_FROM_PROVIDER
+  MATCHED
+  PARTIALLY_MATCHED
+  NEEDS_REVIEW
+  RECONCILED
+  REVERSED
+}
+
+model CourierPayment {
+  id                  String   @id @default(cuid())
+  provider            String   @default("steadfast") @db.VarChar(40)
+  /// Provider payment identifier — natural key making synchronisation idempotent.
+  providerPaymentId   String   @db.VarChar(80)
+  paymentId           String?  @unique
+  payment             Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  providerDate        DateTime?
+  grossAmount         Decimal  @db.Decimal(14, 2)
+  codChargeTotal      Decimal  @default(0) @db.Decimal(14, 2)
+  deliveryChargeTotal Decimal  @default(0) @db.Decimal(14, 2)
+  otherDeduction      Decimal  @default(0) @db.Decimal(14, 2)
+  netAmount           Decimal  @db.Decimal(14, 2)
+  /// Remainder not attributable to any order (held for review)
+  unallocatedAmount   Decimal  @default(0) @db.Decimal(14, 2)
+  status              CourierPaymentStatus @default(RECEIVED_FROM_PROVIDER)
+  rawPayload          Json?
+  syncedAt            DateTime @default(now())
+  reconciledAt        DateTime?
+  reconciledById      String?
+  notes               String?  @db.Text
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  orders   CourierPaymentOrder[]
+  journals JournalEntry[]
+
+  @@unique([provider, providerPaymentId])
+  @@index([status])
+  @@index([providerDate])
+  @@map("courier_payments")
+}
+
+/// Per-order settlement lines inside a single courier payment.
+model CourierPaymentOrder {
+  id               String             @id @default(cuid())
+  courierPaymentId String
+  courierPayment   CourierPayment     @relation(fields: [courierPaymentId], references: [id], onDelete: Cascade)
+  consignmentId    String?
+  consignment      CourierConsignment? @relation(fields: [consignmentId], references: [id], onDelete: SetNull)
+  orderId          String?
+  providerOrderRef String?            @db.VarChar(80)
+  trackingCode     String?            @db.VarChar(80)
+  invoice          String?            @db.VarChar(80)
+  collectedAmount  Decimal            @db.Decimal(14, 2)
+  codCharge        Decimal            @default(0) @db.Decimal(14, 2)
+  deliveryCharge   Decimal            @default(0) @db.Decimal(14, 2)
+  otherDeduction   Decimal            @default(0) @db.Decimal(14, 2)
+  netAmount        Decimal            @db.Decimal(14, 2)
+  matchedOrderId   String?
+  matchStatus      String             @default("UNMATCHED") @db.VarChar(20)
+  matchNotes       String?            @db.VarChar(400)
+  createdAt        DateTime           @default(now())
+
+  @@index([courierPaymentId])
+  @@index([orderId])
+  @@index([matchedOrderId])
+  @@index([matchStatus])
+  @@map("courier_payment_orders")
+}
+
+// =====================================================================================
+// 10. RETURNS, EXCHANGES, REFUNDS
+// =====================================================================================
+
+enum ReturnStatus {
+  REQUESTED
+  APPROVED
+  IN_TRANSIT
+  RECEIVED
+  INSPECTED
+  COMPLETED
+  REJECTED
+  CANCELLED
+}
+
+model Return {
+  id               String       @id @default(cuid())
+  reference        String       @unique @db.VarChar(40)
+  orderId          String
+  order            Order        @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  customerId       String?
+  customer         Customer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  storeId          String?
+  status           ReturnStatus @default(REQUESTED)
+  reason           String       @db.VarChar(400)
+  requestedAt      DateTime     @default(now())
+  approvedAt       DateTime?
+  receivedAt       DateTime?
+  inspectedAt      DateTime?
+  completedAt      DateTime?
+  /// Amount the customer is entitled to (calculated by the returns service)
+  refundableAmount Decimal      @default(0) @db.Decimal(14, 2)
+  restockAmount    Decimal      @default(0) @db.Decimal(14, 2)
+  damagedAmount    Decimal      @default(0) @db.Decimal(14, 2)
+  refundTotal      Decimal      @default(0) @db.Decimal(14, 2)
+  notes            String?      @db.Text
+  approvedById     String?
+  inspectedById    String?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  items     ReturnItem[]
+  refunds   Refund[]
+  movements InventoryMovement[]
+  journals  JournalEntry[]
+
+  @@index([orderId])
+  @@index([status])
+  @@index([customerId])
+  @@map("returns")
+}
+
+enum InspectionResult {
+  PENDING
+  GOOD
+  DAMAGED
+  UNSALEABLE
+  MISSING
+}
+
+model ReturnItem {
+  id              String        @id @default(cuid())
+  returnId        String
+  returnRecord    Return        @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  orderItemId     String
+  orderItem       OrderItem     @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+  variantId       String
+  variant         ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  quantity        Decimal       @db.Decimal(12, 3)
+  /// Refund per unit derived from the original line (allocated discount retained)
+  unitRefund      Decimal       @db.Decimal(14, 2)
+  refundAmount    Decimal       @db.Decimal(14, 2)
+  inspectionResult InspectionResult @default(PENDING)
+  inspectionNotes String?       @db.VarChar(400)
+  restockedQuantity Decimal     @default(0) @db.Decimal(12, 3)
+  damagedQuantity   Decimal     @default(0) @db.Decimal(12, 3)
+  costBasisUnit     Decimal     @default(0) @db.Decimal(14, 4)
+  createdAt       DateTime      @default(now())
+
+  @@index([returnId])
+  @@index([orderItemId])
+  @@map("return_items")
+}
+
+enum ExchangeStatus {
+  REQUESTED
+  APPROVED
+  RECEIVED
+  COMPLETED
+  CANCELLED
+}
+
+model Exchange {
+  id             String         @id @default(cuid())
+  reference      String         @unique @db.VarChar(40)
+  orderId        String
+  order          Order          @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  status         ExchangeStatus @default(REQUESTED)
+  reason         String         @db.VarChar(400)
+  /// Configurable per-reason exchange charge (restocking / handling fee)
+  exchangeCharge Decimal        @default(0) @db.Decimal(14, 2)
+  chargeReason   String?        @db.VarChar(200)
+  /// Difference charged to (positive) or refunded to (negative) the customer
+  priceDifference Decimal       @default(0) @db.Decimal(14, 2)
+  notes          String?        @db.Text
+  createdAt      DateTime       @default(now())
+  completedAt    DateTime?
+  updatedAt      DateTime       @updatedAt
+
+  items   ExchangeItem[]
+  refunds Refund[]
+
+  @@index([orderId])
+  @@index([status])
+  @@map("exchanges")
+}
+
+enum ExchangeDirection {
+  OUT
+  IN
+}
+
+model ExchangeItem {
+  id         String          @id @default(cuid())
+  exchangeId String
+  exchange   Exchange        @relation(fields: [exchangeId], references: [id], onDelete: Cascade)
+  direction  ExchangeDirection
+  /// For direction IN — the original order item being returned
+  orderItemId String?
+  orderItem   OrderItem?     @relation(fields: [orderItemId], references: [id], onDelete: SetNull)
+  variantId  String
+  variant    ProductVariant  @relation(fields: [variantId], references: [id], onDelete: Restrict)
+  quantity   Decimal         @db.Decimal(12, 3)
+  unitPrice  Decimal         @db.Decimal(14, 2)
+  lineTotal  Decimal         @db.Decimal(14, 2)
+  inspectionResult InspectionResult @default(PENDING)
+
+  @@index([exchangeId])
+  @@map("exchange_items")
+}
+
+enum RefundStatus {
+  PENDING
+  APPROVED
+  PAID
+  REJECTED
+  CANCELLED
+}
+
+enum RefundMethod {
+  CASH
+  BKASH
+  NAGAD
+  BANK_TRANSFER
+  STORE_CREDIT
+  MANUAL
+}
+
+model Refund {
+  id             String       @id @default(cuid())
+  reference      String       @unique @db.VarChar(40)
+  orderId        String
+  order          Order        @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  returnId       String?
+  returnRecord   Return?      @relation(fields: [returnId], references: [id], onDelete: SetNull)
+  exchangeId     String?
+  exchange       Exchange?    @relation(fields: [exchangeId], references: [id], onDelete: SetNull)
+  amount         Decimal      @db.Decimal(14, 2)
+  method         RefundMethod @default(CASH)
+  status         RefundStatus @default(PENDING)
+  reason         String?      @db.VarChar(400)
+  /// True when an authorised user refunds above the computed eligibility
+  isException    Boolean      @default(false)
+  exceptionReason String?     @db.VarChar(400)
+  approvedById   String?
+  paidAt         DateTime?
+  transactionRef String?      @db.VarChar(120)
+  accountCode    String       @default("1010") @db.VarChar(20)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  journals JournalEntry[]
+
+  @@index([orderId])
+  @@index([status])
+  @@map("refunds")
+}
+
+// =====================================================================================
+// 11. ACCOUNTING — genuine double entry
+// =====================================================================================
+// Every operational event that affects the financial statements posts a balanced
+// JournalEntry through the journal posting service. Reports read journal lines, not
+// ad-hoc sums of order rows. Posted entries are immutable; corrections are reversals.
+
+enum AccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  INCOME
+  EXPENSE
+  CONTRA_ASSET
+  CONTRA_INCOME
+}
+
+enum NormalBalance {
+  DEBIT
+  CREDIT
+}
+
+model Account {
+  id            String        @id @default(cuid())
+  code          String        @unique @db.VarChar(20)
+  name          String        @db.VarChar(160)
+  type          AccountType
+  normalBalance NormalBalance
+  parentId      String?
+  parent        Account?      @relation("AccountTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children      Account[]     @relation("AccountTree")
+  isSystem      Boolean       @default(false)
+  isGroup       Boolean       @default(false)
+  isActive      Boolean       @default(true)
+  description   String?       @db.VarChar(400)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  lines          JournalLine[]
+  openingBalances AccountOpeningBalance[]
+
+  @@index([type])
+  @@index([parentId])
+  @@map("accounts")
+}
+
+model AccountOpeningBalance {
+  id        String   @id @default(cuid())
+  accountId String
+  account   Account  @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  asOfDate  DateTime
+  storeId   String?
+  debit     Decimal  @default(0) @db.Decimal(14, 2)
+  credit    Decimal  @default(0) @db.Decimal(14, 2)
+  notes     String?  @db.VarChar(400)
+  createdAt DateTime @default(now())
+
+  @@unique([accountId, storeId, asOfDate])
+  @@map("account_opening_balances")
+}
+
+enum JournalStatus {
+  DRAFT
+  POSTED
+  REVERSED
+}
+
+enum JournalSource {
+  ORDER_DELIVERY
+  ORDER_CANCELLATION
+  PURCHASE_RECEIPT
+  SUPPLIER_PAYMENT
+  COURIER_SETTLEMENT
+  COURIER_CHARGE
+  SALES_RETURN
+  REFUND
+  EXPENSE
+  INVENTORY_ADJUSTMENT
+  STOCK_COUNT
+  TRANSFER
+  PAYROLL
+  MANUAL
+  OPENING_BALANCE
+  OWNER_INVESTMENT
+  OWNER_WITHDRAWAL
+  PRODUCTION
+}
+
+model JournalEntry {
+  id               String           @id @default(cuid())
+  entryNumber      String           @unique @db.VarChar(30)
+  entryDate        DateTime
+  periodId         String?
+  period           AccountingPeriod? @relation(fields: [periodId], references: [id], onDelete: Restrict)
+  source           JournalSource
+  /// Idempotency: at most one posting per (source, sourceId) pair.
+  sourceId         String?          @db.VarChar(60)
+  description      String           @db.VarChar(400)
+  storeId          String?
+  store            Store?           @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  orderId          String?
+  order            Order?           @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  purchaseId       String?
+  purchase         Purchase?        @relation(fields: [purchaseId], references: [id], onDelete: SetNull)
+  returnId         String?
+  returnRecord     Return?          @relation(fields: [returnId], references: [id], onDelete: SetNull)
+  refundId         String?
+  refund           Refund?          @relation(fields: [refundId], references: [id], onDelete: SetNull)
+  expenseId        String?
+  expense          Expense?         @relation(fields: [expenseId], references: [id], onDelete: SetNull)
+  courierPaymentId String?
+  courierPayment   CourierPayment?  @relation(fields: [courierPaymentId], references: [id], onDelete: Restrict)
+
+  totalDebit     Decimal       @db.Decimal(14, 2)
+  totalCredit    Decimal       @db.Decimal(14, 2)
+  status         JournalStatus @default(POSTED)
+  postedAt       DateTime      @default(now())
+  postedById     String?
+  postedBy       User?         @relation(fields: [postedById], references: [id], onDelete: SetNull)
+  reversalOfId   String?       @unique
+  reversalOf     JournalEntry? @relation("JournalReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy     JournalEntry? @relation("JournalReversal")
+  createdAt      DateTime      @default(now())
+
+  lines JournalLine[]
+
+  @@unique([source, sourceId])
+  @@index([entryDate])
+  @@index([periodId])
+  @@index([storeId, entryDate])
+  @@index([orderId])
+  @@map("journal_entries")
+}
+
+model JournalLine {
+  id             BigInt       @id @default(autoincrement())
+  journalEntryId String
+  journalEntry   JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+  accountId      String
+  account        Account      @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  storeId        String?
+  debit          Decimal      @default(0) @db.Decimal(14, 2)
+  credit         Decimal      @default(0) @db.Decimal(14, 2)
+  description    String?      @db.VarChar(400)
+  lineNo         Int
+
+  @@index([journalEntryId])
+  @@index([accountId])
+  @@index([storeId])
+  @@map("journal_lines")
+}
+
+enum PeriodStatus {
+  OPEN
+  LOCKED
+  CLOSED
+}
+
+model AccountingPeriod {
+  id           String       @id @default(cuid())
+  name         String       @unique @db.VarChar(40)
+  startDate    DateTime
+  endDate      DateTime
+  status       PeriodStatus @default(OPEN)
+  lockedAt     DateTime?
+  lockedById   String?
+  reopenedAt   DateTime?
+  reopenedById String?
+  reopenReason String?      @db.VarChar(400)
+  closedAt     DateTime?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  journals JournalEntry[]
+
+  @@index([status])
+  @@index([startDate, endDate])
+  @@map("accounting_periods")
+}
+
+model Expense {
+  id             String           @id @default(cuid())
+  reference      String           @unique @db.VarChar(40)
+  categoryId     String?
+  category       ExpenseCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  storeId        String?
+  store          Store?           @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  supplierId     String?
+  supplier       Supplier?        @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  employeeId     String?
+  employee       Employee?        @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  amount         Decimal          @db.Decimal(14, 2)
+  expenseDate    DateTime
+  paymentMethod  String           @default("CASH") @db.VarChar(40)
+  accountCode    String           @default("1010") @db.VarChar(20)
+  description    String           @db.VarChar(400)
+  receiptMediaId String?
+  status         String           @default("POSTED") @db.VarChar(20)
+  createdAt      DateTime         @default(now())
+  createdById    String?
+
+  journals JournalEntry[]
+
+  @@index([expenseDate])
+  @@index([storeId])
+  @@index([categoryId])
+  @@map("expenses")
+}
+
+// =====================================================================================
+// 12. AUDIT, NOTIFICATIONS, JOBS
+// =====================================================================================
+
+model AuditLog {
+  id         BigInt   @id @default(autoincrement())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userEmail  String?  @db.VarChar(191)
+  action     String   @db.VarChar(80)
+  entityType String   @db.VarChar(60)
+  entityId   String?  @db.VarChar(60)
+  storeId    String?
+  summary    String   @db.VarChar(400)
+  changes    Json?
+  metadata   Json?
+  ipAddress  String?  @db.VarChar(64)
+  userAgent  String?  @db.VarChar(400)
+  requestId  String?  @db.VarChar(60)
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+enum NotificationType {
+  INFO
+  SUCCESS
+  WARNING
+  ERROR
+  ACTION_REQUIRED
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String?
+  user      User?            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  roleCode  String?          @db.VarChar(60)
+  type      NotificationType @default(INFO)
+  title     String           @db.VarChar(200)
+  message   String?          @db.VarChar(1000)
+  link      String?          @db.VarChar(400)
+  orderId   String?
+  order     Order?           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  isRead    Boolean          @default(false)
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  @@index([userId, isRead])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+enum JobStatus {
+  RUNNING
+  SUCCESS
+  PARTIAL
+  FAILED
+  SKIPPED
+}
+
+model JobRun {
+  id           String   @id @default(cuid())
+  jobName      String   @db.VarChar(80)
+  status       JobStatus @default(RUNNING)
+  startedAt    DateTime @default(now())
+  finishedAt   DateTime?
+  durationMs   Int?
+  triggeredBy  String   @default("cron") @db.VarChar(20)
+  actorId      String?
+  actor        User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  processed    Int      @default(0)
+  succeeded    Int      @default(0)
+  failed       Int      @default(0)
+  summary      String?  @db.VarChar(1000)
+  details      Json?
+  errorMessage String?  @db.VarChar(1000)
+
+  @@index([jobName, startedAt])
+  @@index([status])
+  @@map("job_runs")
+}
+
+/// Database-backed mutex so overlapping cron invocations cannot double process.
+model JobLock {
+  name        String   @id @db.VarChar(80)
+  lockedAt    DateTime @default(now())
+  lockedUntil DateTime
+  owner       String?  @db.VarChar(80)
+
+  @@map("job_locks")
+}
+
+/// Idempotency guard for externally-triggered writes.
+model IdempotencyKey {
+  key         String    @id @db.VarChar(160)
+  scope       String    @db.VarChar(60)
+  requestHash String?   @db.VarChar(64)
+  responseRef String?   @db.VarChar(80)
+  createdAt   DateTime  @default(now())
+  expiresAt   DateTime?
+
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}
+
+/// Sequence generator for human readable document numbers (ORD-2026-000123).
+model DocumentSequence {
+  scope     String   @db.VarChar(40)
+  period    String   @db.VarChar(20)
+  lastValue Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@id([scope, period])
+  @@map("document_sequences")
+}
