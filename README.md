@@ -80,7 +80,7 @@ prisma/
 src/
   app/
     (auth)/login/          login screen
-    (dashboard)/           59 pages behind the app shell
+    (dashboard)/           60 pages behind the app shell
     api/                   auth, search endpoints, media streaming, cron jobs
   components/
     ui/                    primitives (button, dialog, table, badge…) — no business logic
@@ -125,8 +125,8 @@ Every route in the sidebar exists and is functional:
 | Finance | accounting (COA, journals, periods), reports (P&L, balance sheet, ledger, valuation, payables, COD ageing) |
 | Administration | stores, users, roles & permissions, audit trail, background jobs, settings, notifications, account |
 
-Numbers, not adjectives: **59 pages, 12 API handlers, 13 server-action files, 75 models,
-100 passing unit tests, `tsc` clean, `next build` clean.**
+Numbers, not adjectives: **60 pages, 12 API handlers, 14 server-action files, 75 models,
+110 passing unit tests, `tsc` clean, `next build` clean.**
 
 Deliberately **not** built yet (see `docs/IMPLEMENTATION_PROGRESS.md` §9): payroll UI, cash
 sessions, owner movements, exchange swaps, CSV/PDF exports, opening-balance entry screen. The
@@ -162,7 +162,7 @@ If you change this system, keep these true:
 ## Testing
 
 ```bash
-npm test            # vitest, 100 tests, no database required
+npm test            # vitest, 110 tests, no database required
 npm run doctor      # preflight: env, Prisma engine, migrations, seed state
 npm run typecheck   # tsc --noEmit
 npm run verify:all  # schema SQL + typecheck + tests

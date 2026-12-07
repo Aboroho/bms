@@ -181,16 +181,16 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 ## 8. Build health
 
 - `npx tsc --noEmit` → **0 errors**
-- `npx next build` → **succeeds**; 71 routes emit (59 pages + 12 API handlers). The
+- `npx next build` → **succeeds**; 72 routes emit (60 pages + 12 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **100 tests, 14 files, all green** (pure logic only — no database).
+- `npm test` → **110 tests, 15 files, all green** (pure logic only — no database).
 - ESLint (`npm run lint`, flat config) → **0 problems**, including the client-boundary rules.
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 76,529 bytes).
 
-Counts at the time of writing: 59 dashboard pages, 12 API route handlers, 13 server-action
-files, 10 domain modules, 75 Prisma models.
+Counts at the time of writing: 60 dashboard pages, 12 API route handlers, 14 server-action
+files, 11 domain modules, 75 Prisma models.
 
 ## 9. Pending work (ordered)
 
@@ -206,10 +206,11 @@ files, 10 domain modules, 75 Prisma models.
      (`docs/BUSINESS_RULES.md` §9).
    - The service-level integration tier (real database, transaction rollback per test) is still
      unwritten; `docs/TESTING.md` §4 lists the exact scenarios it must cover.
-2. **Broader automated tests.** 100 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 110 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
    settings declaration + wiring, opening-balance arithmetic, backorder queue selection, owner
-   capital direction, CSV export escaping and formula injection, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
+   capital direction, payroll accrual/payment direction and net-pay arithmetic, CSV export
+   escaping and formula injection, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
    database — reservations on confirm, hold backfill, settlement idempotency, period lock,
    transfer shortfall posting, production value conservation.
 3. ~~Docs~~ **Done**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,
@@ -225,8 +226,14 @@ files, 10 domain modules, 75 Prisma models.
 5. Owner movements — ~~done~~: `/accounting/owner-movements` records investments
    (`Dr cash / Cr 3010`) and withdrawals (`Dr 3020 / Cr cash`), refuses a withdrawal that would
    overdraw the account, links each to its journal, and is covered by
-   `tests/unit/owner-movements.test.ts`. Payroll / employees / cash sessions still have schema
-   and posting helpers (`postPayroll`, `CashSession`) but no UI.
+   `tests/unit/owner-movements.test.ts`.
+   **Payroll — done**: `/payroll` manages employees (code, designation, employment type,
+   monthly salary, store) and payroll runs. Accrual (`Dr 5230 Salaries / Cr 2100 Payroll
+   Payable`) and payment (`Dr 2100 / Cr cash`) are two separate postings, keyed separately for
+   idempotency so a retry cannot pay twice. A duplicate period is refused by a database unique
+   index; a deduction above gross is refused; an employee with unpaid payroll cannot be marked
+   as left. Covered by `tests/unit/payroll.test.ts`.
+   Still no UI: cash sessions / till reconciliation (`CashSession`, `CashMovement`).
 6. Exchanges UI (service `createExchange` exists; returns UI covers refunds, not swaps).
 7. Report exports — **CSV done for sales**; the export plumbing is shared, so each remaining
    report is a route plus a column mapping. Format:

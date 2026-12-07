@@ -124,6 +124,11 @@ a set that balances by itself, a duplicate opening date, or an opening dated aft
 journal activity);
 `createPeriodAction`, `setPeriodStatusAction` (`accounting.periods`).
 
+### Payroll — `payroll-actions.ts`
+`saveEmployeeAction`, `setEmployeeActiveAction` (refuses to mark someone left while payroll is
+unpaid, requires a reason), `createPayrollRunAction` (accrual; one run per employee per period),
+`payPayrollAction` (settlement; cannot pay twice) — all `payroll.manage`.
+
 ### Administration — `admin-actions.ts`
 `saveStoreAction`, `setStoreActiveAction` (refuses while stock or open orders exist),
 `saveStoreAccessAction`, `saveUserAction` (returns a one-time temporary password when none
