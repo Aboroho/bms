@@ -210,8 +210,10 @@ files, 9 domain modules, 74 Prisma models.
    no UI.
 6. Exchanges UI (service `createExchange` exists; returns UI covers refunds, not swaps).
 7. Report exports (CSV/PDF) — `reports.export` permission exists, no exporter yet.
-8. Settings that are declared but not yet read by policy code (return window, low-stock
-   threshold, period requirement) need wiring into the services that enforce them.
+8. Settings wiring — **partly done**: `stock.count_tolerance` gates post-count variances and
+   `selling.return_window_days` is enforced in `createReturn`. Still unwired:
+   `selling.allow_negative_stock`, `selling.low_stock_threshold`, `fulfilment.*`,
+   `stock.allow_transfer_shortfall`, `accounting.require_period_for_postings`.
 
 ## 10. Decisions worth remembering
 

@@ -10,6 +10,7 @@ import { nextDocumentNumber } from '@/lib/utilities/documents';
 import type { ActiveSession } from '@/lib/auth/session';
 import { computeRefundEligibility } from '@/modules/inventory/calculations';
 import { postRefund, postSalesReturn } from '@/modules/accounting/postings';
+import { getSetting } from '@/lib/settings/settings-service';
 
 /**
  * Returns, inspection, exchanges and refunds.
@@ -45,6 +46,20 @@ export async function createReturn(session: ActiveSession, input: CreateReturnIn
     if (!order) throw AppError.notFound('Order not found.');
     if (!['DELIVERED', 'PARTIALLY_DELIVERED', 'DISPATCHED', 'RETURN_REQUESTED'].includes(order.status)) {
       throw AppError.invalidTransition('Returns can only be recorded against dispatched or delivered orders.');
+    }
+
+    // Return window is operational policy, not a hard-coded rule: the owner sets it in
+    // Settings. It is measured from delivery, because that is when the customer received it.
+    const windowDays = await getSetting<number>('selling.return_window_days');
+    if (order.deliveredAt && windowDays > 0) {
+      const deadline = new Date(order.deliveredAt.getTime() + windowDays * 86_400_000);
+      if (Date.now() > deadline.getTime()) {
+        throw AppError.validation(
+          `The return window has closed: this order was delivered ${Math.floor(
+            (Date.now() - order.deliveredAt.getTime()) / 86_400_000,
+          )} days ago and the policy allows ${windowDays}. An administrator can raise the window in Settings, but existing documents are never rewritten.`,
+        );
+      }
     }
 
     const previouslyReturned = new Map<string, Prisma.Decimal>();

@@ -12,6 +12,7 @@ import { postStockAdjustment } from '@/modules/accounting/postings';
 import { AppError } from '@/lib/errors/app-error';
 import { Prisma } from '@prisma/client';
 import { roundMoney, roundQty, toDecimal } from '@/lib/formatting/money';
+import { getSetting } from '@/lib/settings/settings-service';
 
 const startSchema = z.object({
   storeId: z.string().min(1),
@@ -131,6 +132,10 @@ export async function postStockCountAction(countId: string, reason: string): Pro
     const session = await requirePermission('inventory.count');
     if (reason.trim().length < 5) throw AppError.validation('Give a reason for posting the count (at least 5 characters).');
 
+    // Count tolerance is an owner-controlled setting: anything within it is treated as noise
+    // and left alone, so a warehouse does not see a write-off for every half unit of dust.
+    const tolerance = toDecimal(await getSetting<number>('stock.count_tolerance'));
+
     const result = await withDeadlockRetry(async () =>
       prisma.$transaction(
         async (tx) => {
@@ -138,7 +143,9 @@ export async function postStockCountAction(countId: string, reason: string): Pro
           if (!count) throw AppError.notFound('Stock count not found.');
           if (count.status !== 'DRAFT') throw AppError.invalidTransition('This count has already been posted.');
 
-          const variances = count.items.filter((item) => !item.variance.isZero());
+          const variances = count.items.filter((item) =>
+            tolerance.greaterThan(0) ? item.variance.abs().greaterThan(tolerance) : !item.variance.isZero(),
+          );
           const adjustmentReference = `${count.reference}-ADJ`;
           const adjustment = await tx.stockAdjustment.create({
             data: {
