@@ -6,6 +6,7 @@ import { AppError } from '@/lib/errors/app-error';
 import { logger } from '@/lib/logging/logger';
 import { nextDocumentNumber } from '@/lib/utilities/documents';
 import { startOfDay, endOfDay, formatDate } from '@/lib/formatting/date';
+import { getSetting } from '@/lib/settings/settings-service';
 
 /**
  * Journal posting service — the ONLY way journal rows are created.
@@ -118,6 +119,9 @@ export async function postJournal(tx: TxClient, input: PostJournalInput): Promis
   const entryDate = input.entryDate ?? new Date();
 
   // ---- period control
+  // A period that exists must be open, always. Whether a period must *exist* is policy
+  // (`accounting.require_period_for_postings`): during a first deployment postings can be
+  // allowed before any period has been opened, and the owner can tighten that later.
   const period = await findPeriodForDate(tx, entryDate);
   if (period && period.status !== 'OPEN') {
     throw new AppError(
@@ -125,6 +129,14 @@ export async function postJournal(tx: TxClient, input: PostJournalInput): Promis
       `The accounting period "${period.name}" is ${period.status.toLowerCase()}. Reopen it before posting dated ${formatDate(
         entryDate,
       )}.`,
+    );
+  }
+  if (!period && (await getSetting<boolean>('accounting.require_period_for_postings'))) {
+    throw new AppError(
+      'PERIOD_LOCKED',
+      `No accounting period covers ${formatDate(
+        entryDate,
+      )}. Settings require an open period for every posting — open one before continuing.`,
     );
   }
 

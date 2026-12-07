@@ -15,6 +15,7 @@ import {
   withDeadlockRetry,
 } from '@/modules/inventory/inventory-service';
 import { postDeliveryRecognition } from '@/modules/accounting/postings';
+import { getSetting } from '@/lib/settings/settings-service';
 import { priceOrder } from './order-pricing';
 import {
   assertTransition,
@@ -244,8 +245,15 @@ export async function confirmOrder(session: ActiveSession, orderId: string): Pro
           );
         }
 
+        // "Allow selling without stock" decides whether a shortfall puts the order on hold
+        // or is accepted deliberately. When it is on, the order proceeds unreserved: the stock
+        // ledger is never allowed to go negative, so dispatch is the point that later refuses
+        // the goods until real stock exists (see the short-line guard in dispatchOrder).
+        const allowBackorder = await getSetting<boolean>('selling.allow_negative_stock');
+
         const results: ConfirmationResult['reserved'] = [];
         let anyOutstanding = false;
+        let backorderedUnits = new Decimal(0);
 
         for (const item of order.items) {
           const outstandingAlready = roundQty(item.quantity.minus(item.reservedQuantity));
@@ -268,7 +276,10 @@ export async function confirmOrder(session: ActiveSession, orderId: string): Pro
               data: { reservedQuantity: roundQty(item.reservedQuantity.plus(reservation.reserved)) },
             });
           }
-          if (reservation.outstanding.greaterThan(0)) anyOutstanding = true;
+          if (reservation.outstanding.greaterThan(0)) {
+            anyOutstanding = true;
+            backorderedUnits = backorderedUnits.plus(reservation.outstanding);
+          }
           results.push({
             variantId: item.variantId,
             reserved: reservation.reserved.toFixed(3),
@@ -276,12 +287,31 @@ export async function confirmOrder(session: ActiveSession, orderId: string): Pro
           });
         }
 
-        const newStatus: OrderStatus = anyOutstanding ? 'ON_HOLD' : 'CONFIRMED';
-        const inventoryStatus = anyOutstanding
-          ? results.some((r) => Number(r.reserved) > 0)
+        const acceptingBackorder = anyOutstanding && allowBackorder;
+        // A backordered confirmation must not claim to be fully RESERVED. Only stock that was
+        // really set aside is reserved; the remainder is tracked on the order as a backorder.
+        const fullyReserved = !anyOutstanding || allowBackorder;
+        const inventoryStatus = fullyReserved
+          ? 'RESERVED'
+          : results.some((r) => Number(r.reserved) > 0)
             ? 'PARTIALLY_RESERVED'
-            : 'NOT_ALLOCATED'
-          : 'RESERVED';
+            : 'NOT_ALLOCATED';
+        if (acceptingBackorder) {
+          // Record the deliberate shortfall on the order itself so it is visible to fulfilment.
+          await tx.order.update({
+            where: { id: order.id },
+            data: {
+              internalNotes: [
+                order.internalNotes,
+                `Backorder accepted at confirmation: ${backorderedUnits.toFixed(3)} unit(s) had no stock (settings allow selling without stock).`,
+              ]
+                .filter(Boolean)
+                .join('\n'),
+            },
+          });
+        }
+
+        const newStatus: OrderStatus = anyOutstanding && !allowBackorder ? 'ON_HOLD' : 'CONFIRMED';
 
         assertTransition('order', order.status, newStatus);
         assertTransition('inventory', order.inventoryStatus, inventoryStatus, {
@@ -294,15 +324,35 @@ export async function confirmOrder(session: ActiveSession, orderId: string): Pro
           data: {
             status: newStatus,
             inventoryStatus,
-            confirmedAt: anyOutstanding ? null : new Date(),
+            // Confirmed means "accepted by the shop". For an on-hold order nothing was accepted;
+            // for an explicitly backordered one it was accepted with a known shortfall.
+            confirmedAt: newStatus === 'CONFIRMED' ? new Date() : null,
             paymentStatus: order.paymentStatus === 'UNPAID' && order.orderType === 'ONLINE' ? 'COD_PENDING' : order.paymentStatus,
           },
         });
 
         await tx.orderStatusHistory.createMany({
           data: [
-            { orderId: order.id, dimension: 'order', fromStatus: order.status, toStatus: newStatus, actorId: session.user.id, reason: anyOutstanding ? 'Insufficient stock — order placed on hold' : 'Order confirmed' },
-            { orderId: order.id, dimension: 'inventory', fromStatus: order.inventoryStatus, toStatus: inventoryStatus, actorId: session.user.id, reason: anyOutstanding ? 'Partial reservation' : 'Stock reserved' },
+            {
+              orderId: order.id,
+              dimension: 'order',
+              fromStatus: order.status,
+              toStatus: newStatus,
+              actorId: session.user.id,
+              reason: anyOutstanding
+                ? allowBackorder
+                  ? `Confirmed with backorder — ${backorderedUnits.toFixed(3)} unit(s) had no stock`
+                  : 'Insufficient stock — order placed on hold'
+                : 'Order confirmed',
+            },
+            {
+              orderId: order.id,
+              dimension: 'inventory',
+              fromStatus: order.inventoryStatus,
+              toStatus: inventoryStatus,
+              actorId: session.user.id,
+              reason: anyOutstanding ? 'Partial reservation' : 'Stock reserved',
+            },
           ],
         });
 
@@ -330,10 +380,18 @@ export async function confirmOrder(session: ActiveSession, orderId: string): Pro
         logger.info('order.confirmed', {
           orderId: order.id,
           orderNumber: order.orderNumber,
-          onHold: anyOutstanding,
+          onHold: anyOutstanding && !allowBackorder,
+          backorderedUnits: backorderedUnits.toFixed(3),
         });
 
-        return { orderId: order.id, orderNumber: order.orderNumber, status: newStatus, reserved: results, onHold: anyOutstanding };
+        return {
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          status: newStatus,
+          reserved: results,
+          onHold: anyOutstanding && !allowBackorder,
+          backorderedUnits: backorderedUnits.toFixed(3),
+        };
       },
       { timeout: 30000 },
     ),
@@ -438,6 +496,18 @@ export async function dispatchOrder(session: ActiveSession, orderId: string, con
             data: { costBasisUnit: unitCost, cogsAmount: roundMoney(item.cogsAmount.plus(result.costBasis)) },
           });
         }
+      }
+
+      // Every ordered unit must have left the shelf. A backordered line is caught here, before
+      // any courier handover, rather than shipping units the ledger never costed.
+      const shortLines = order.items.filter((item) => item.reservedQuantity.lessThan(item.quantity));
+      if (shortLines.length > 0) {
+        const detail = shortLines
+          .map((item) => `${item.sku}: ${item.quantity.minus(item.reservedQuantity).toFixed(3)} of ${item.quantity.toFixed(3)} unreserved`)
+          .join('; ');
+        throw AppError.insufficientStock(
+          `Order ${order.orderNumber} cannot be dispatched — stock is missing for ${detail}. Receive stock and allocate it first.`,
+        );
       }
 
       assertTransition('order', order.status, 'DISPATCHED');

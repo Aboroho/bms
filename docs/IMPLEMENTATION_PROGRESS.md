@@ -183,7 +183,7 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 - `npx next build` → **succeeds**; 66 routes emit (57 pages + 9 API handlers). The
   `PrismaClientInitializationError` printed during static generation is harmless: it comes
   from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **71 tests, 9 files, all green** (pure logic only — no database).
+- `npm test` → **73 tests, 10 files, all green** (pure logic only — no database).
 - `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 76,529 bytes).
 
@@ -196,9 +196,9 @@ files, 9 domain modules, 74 Prisma models.
    and built; nothing has executed against a database (stub engines). The first deploy must
    run `prisma migrate deploy`, `npm run db:seed`, then walk one order → delivery → COD
    settlement → return → refund.
-2. **Broader automated tests.** 64 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 73 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
-   settings and navigation. Still missing: service-level tests with a real (or containerised)
+   settings declaration + wiring, error mapping and navigation. Still missing: service-level tests with a real (or containerised)
    database — reservations on confirm, hold backfill, settlement idempotency, period lock,
    transfer shortfall posting, production value conservation.
 3. ~~Docs~~ **Done**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,
@@ -210,10 +210,23 @@ files, 9 domain modules, 74 Prisma models.
    no UI.
 6. Exchanges UI (service `createExchange` exists; returns UI covers refunds, not swaps).
 7. Report exports (CSV/PDF) — `reports.export` permission exists, no exporter yet.
-8. Settings wiring — **partly done**: `stock.count_tolerance` gates post-count variances and
-   `selling.return_window_days` is enforced in `createReturn`. Still unwired:
-   `selling.allow_negative_stock`, `selling.low_stock_threshold`, `fulfilment.*`,
-   `stock.allow_transfer_shortfall`, `accounting.require_period_for_postings`.
+8. ~~Settings wiring~~ **Done** — every policy setting is read by the module that enforces it,
+   and `tests/unit/settings-wiring.test.ts` fails the build if a declared key loses its reader:
+
+   | Setting | Enforced in | Effect |
+   |---|---|---|
+   | `selling.allow_negative_stock` | `orders/order-service.ts` (`confirmOrder`) | off → shortfall puts the order `ON_HOLD`; on → order confirms as a recorded backorder and dispatch later refuses the missing units |
+   | `selling.low_stock_threshold` | `reports/report-service.ts` (`dashboardMetrics`) | fallback reorder point for products with no explicit reorder level |
+   | `selling.return_window_days` | `returns/return-service.ts` (`createReturn`) | returns refused once the window from delivery has closed |
+   | `fulfilment.default_courier` | `courier/courier-service.ts` (`submitOrder`) | refuses to send through Steadfast when a different provider is configured |
+   | `fulfilment.require_override_reason` | `courier/courier-service.ts` (`overrideCourierStatus`) | raises the justification bar for a manual status override |
+   | `stock.count_tolerance` | `server/actions/count-actions.ts` (`postStockCountAction`) | variances within tolerance are not written off |
+   | `stock.allow_transfer_shortfall` | `purchasing/purchasing-service.ts` (`receiveTransfer`) | off → a short receipt is rejected instead of written off as transfer loss |
+   | `accounting.require_period_for_postings` | `accounting/journal-service.ts` (`postJournal`) | on → a posting with no covering period is rejected (`PERIOD_LOCKED`) |
+
+   Descriptive-only keys (`accounting.inventory_method`, `business.*`, `invoice.*`,
+   `notification.*`) are recorded for the audit and rendered in the UI; they are listed
+   explicitly in the test's allow-list rather than silently skipped.
 
 ## 10. Decisions worth remembering
 

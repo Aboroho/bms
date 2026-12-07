@@ -8,6 +8,7 @@ import {
   openingBalanceForAccounts,
 } from '@/modules/accounting/journal-service';
 import { ACC } from '@/modules/accounting/chart-of-accounts';
+import { getSetting } from '@/lib/settings/settings-service';
 
 /**
  * Reporting.
@@ -534,6 +535,8 @@ export async function dashboardMetrics(range: { from: Date; to: Date; storeId?: 
   const { from, to, storeId } = normalise(range);
   const scope = storeId ? { storeId } : {};
 
+  const defaultLowStock = roundQty(toDecimal(await getSetting<number>('selling.low_stock_threshold')));
+
   const [
     ordersToday,
     pendingDispatch,
@@ -555,15 +558,18 @@ export async function dashboardMetrics(range: { from: Date; to: Date; storeId?: 
       where: { ...scope, status: { in: ['DELIVERED', 'PARTIALLY_DELIVERED'] }, deliveredAt: { gte: from, lte: to } },
       _sum: { recognisedSales: true },
     }),
+    // A product with no explicit reorder point falls back to the shop-wide default, so the
+    // dashboard is never blind to a low-stock item merely because nobody typed a number.
     prisma.$queryRaw<Array<{ sku: string; product: string; onHand: Prisma.Decimal; threshold: Prisma.Decimal }>>`
-      SELECT pv.sku, p.name AS product, ib.quantityOnHand AS onHand, p.lowStockAlert AS threshold
+      SELECT pv.sku, p.name AS product, ib.quantityOnHand AS onHand,
+             COALESCE(p.lowStockAlert, ${defaultLowStock}) AS threshold
         FROM inventory_balances ib
         JOIN product_variants pv ON pv.id = ib.variantId
         JOIN products p ON p.id = pv.productId
-       WHERE p.lowStockAlert IS NOT NULL
-         AND ib.quantityOnHand <= p.lowStockAlert
+       WHERE ib.quantityOnHand <= COALESCE(p.lowStockAlert, ${defaultLowStock})
+         AND p.isActive = TRUE AND p.status = 'ACTIVE'
          ${storeId ? Prisma.sql`AND ib.storeId = ${storeId}` : Prisma.sql``}
-       ORDER BY (ib.quantityOnHand - p.lowStockAlert) ASC
+       ORDER BY (ib.quantityOnHand - COALESCE(p.lowStockAlert, ${defaultLowStock})) ASC
        LIMIT 10`,
     prisma.courierPayment.count({ where: { status: { in: ['NEEDS_REVIEW', 'PARTIALLY_MATCHED'] } } }),
   ]);

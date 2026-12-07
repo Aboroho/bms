@@ -2,6 +2,7 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/prisma';
 import { roundMoney } from '@/lib/formatting/money';
+import { getSetting } from '@/lib/settings/settings-service';
 import { AppError } from '@/lib/errors/app-error';
 import { logger } from '@/lib/logging/logger';
 import { recordAudit } from '@/lib/utilities/audit';
@@ -120,6 +121,20 @@ export async function submitOrder(
         message: 'A previous attempt timed out. Reconcile the consignment with the courier before retrying.',
       };
     }
+  }
+
+  // The installed adapter speaks exactly one protocol (Steadfast). If the owner has configured a
+  // different default courier, sending the order to Steadfast anyway would be a silent lie, so
+  // submission stops here with the reason.
+  const defaultCourier = await getSetting<string>('fulfilment.default_courier');
+  if (defaultCourier && defaultCourier !== 'steadfast') {
+    return {
+      orderId,
+      orderNumber: order.orderNumber,
+      ok: false,
+      state: 'SKIPPED',
+      message: `Settings name "${defaultCourier}" as the default courier, but only the Steadfast adapter is installed. Choose Steadfast in Settings or dispatch in-house.`,
+    };
   }
 
   const client = getSteadfastClient();
@@ -559,8 +574,16 @@ export async function overrideCourierStatus(
   session: ActiveSession,
   input: { orderId: string; status: string; reason: string },
 ) {
-  if (input.reason.trim().length < 10) {
-    throw AppError.validation('An override reason of at least 10 characters is required.');
+  // Settings decide whether an override must be justified in writing. The override itself is
+  // always audited; the setting only raises the bar from "audited" to "justified".
+  const requireReason = await getSetting<boolean>('fulfilment.require_override_reason');
+  if (requireReason && input.reason.trim().length < 10) {
+    throw AppError.validation(
+      'An override reason of at least 10 characters is required — Settings require a written justification for courier overrides.',
+    );
+  }
+  if (!requireReason && input.reason.trim().length === 0) {
+    input = { ...input, reason: 'Override recorded without a written reason (Settings do not require one).' };
   }
   return prisma.$transaction(async (tx) => {
     const order = await tx.order.findUnique({ where: { id: input.orderId }, include: { consignment: true } });

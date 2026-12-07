@@ -9,6 +9,7 @@ import { allocateLandedCharges } from '@/modules/inventory/calculations';
 import { receiveStock, adjustStock, withDeadlockRetry } from '@/modules/inventory/inventory-service';
 import { postPurchaseReceipt, postStockAdjustment } from '@/modules/accounting/postings';
 import { ACC } from '@/modules/accounting/chart-of-accounts';
+import { getSetting } from '@/lib/settings/settings-service';
 
 /**
  * Purchasing service.
@@ -546,11 +547,18 @@ export async function receiveTransfer(
 ) {
   return withDeadlockRetry(async () =>
     prisma.$transaction(async (tx) => {
-      const transfer = await tx.storeTransfer.findUnique({ where: { id: transferId }, include: { items: true } });
+      const transfer = await tx.storeTransfer.findUnique({
+        where: { id: transferId },
+        include: { items: { include: { variant: { select: { sku: true } } } } },
+      });
       if (!transfer) throw AppError.notFound('Transfer not found.');
       if (transfer.status !== 'DISPATCHED') throw AppError.invalidTransition('Only dispatched transfers can be received.');
 
       const receivedMap = new Map((lines ?? []).map((line) => [line.itemId, roundQty(toDecimal(line.receivedQuantity))]));
+      // Shortfall policy: operators who reconcile with the carrier may write off the difference
+      // here; a stricter owner can require the discrepancy to be resolved upstream first, so a
+      // missing carton is never quietly booked as a loss.
+      const allowShortfall = await getSetting<boolean>('stock.allow_transfer_shortfall');
       if (lines?.length) {
         const validIds = new Set(transfer.items.map((item) => item.id));
         for (const line of lines) {
@@ -593,6 +601,12 @@ export async function receiveTransfer(
             performedById: session.user.id,
           });
           receivedValue = receivedValue.plus(lineReceivedValue);
+        }
+
+        if (shortfallQty.greaterThan(0) && !allowShortfall) {
+          throw AppError.validation(
+            `Transfer ${transfer.reference} is short by ${shortfallQty.toString()} of ${item.variant.sku}: received ${receivedQty.toString()} of ${item.quantity.toString()}. Settings require transfers to be received in full — correct the dispatch or enable shortfall write-off in Settings.`,
+          );
         }
 
         if (shortfallQty.greaterThan(0)) {

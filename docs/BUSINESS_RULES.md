@@ -105,6 +105,24 @@ names where it is enforced, because a rule that only lives in a document is a ru
 
 ---
 
+## 8a. Settings that change behaviour
+
+Settings are policy, not decoration. Each one below is read by the module that enforces it, and
+`tests/unit/settings-wiring.test.ts` fails the build if a declared key loses its reader.
+
+| Setting | Default | What changes |
+| --- | --- | --- |
+| `selling.allow_negative_stock` | off | Off: a shortfall puts the order `ON_HOLD`. On: the order confirms as an explicit backorder (logged on the order), and `dispatchOrder` still refuses the missing units — the stock ledger never goes negative. |
+| `selling.low_stock_threshold` | 5 | Reorder level for products that have no explicit `lowStockAlert`; drives the dashboard list. |
+| `selling.return_window_days` | 7 | Returns are refused once this many days have passed since delivery. `0` disables the window. |
+| `fulfilment.default_courier` | `steadfast` | Only the Steadfast adapter ships today; any other value makes submission fail loudly instead of sending to the wrong provider. |
+| `fulfilment.require_override_reason` | on | Requires ≥10 characters of justification for a manual courier-status override (always audited regardless). |
+| `stock.count_tolerance` | 0 | Count variances at or below this quantity are ignored when posting a count. |
+| `stock.allow_transfer_shortfall` | on | Off: a short transfer receipt is rejected outright; on: the difference is written off as transfer loss at the destination. |
+| `accounting.require_period_for_postings` | off | On: any posting with no accounting period covering its date is refused (`PERIOD_LOCKED`). A period that exists must be open either way. |
+
+---
+
 ## 9. Acceptance walkthrough (use this after deploying)
 
 1. **Set up**: seed, log in as admin, change the password (forced). Install nothing else — the
