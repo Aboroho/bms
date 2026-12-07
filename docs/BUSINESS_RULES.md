@@ -1,0 +1,128 @@
+# Business rules
+
+Plain-language policy, written so an owner can check it and a tester can script it. Each rule
+names where it is enforced, because a rule that only lives in a document is a rumour.
+
+---
+
+## 1. Orders
+
+| # | Rule | Enforced in |
+| --- | --- | --- |
+| O1 | An order needs at least one line and a customer name + phone. | `createOrderAction` / `order-service` |
+| O2 | Prices are resolved **server-side** from the variant; the client may only ask for a manual price if it holds `pricing.manage`, and that is audited. | `order-service`, `resolveLinePrice` |
+| O3 | A discount needs a reason and the `orders.discount` permission. The discount is allocated across lines by largest remainder, so line values always sum to the order total. | `order-service`, `allocateProportionally` |
+| O4 | Confirming reserves stock. If stock is short, the order goes **ON_HOLD** with whatever could be reserved; the remainder is backfilled oldest-first by the `held-order-allocation` job when stock arrives. | `reserveForOrder`, `heldOrderJob` |
+| O5 | Negative stock is refused unless the setting `selling.allow_negative_stock` is on. | `inventory-service` |
+| O6 | A cancelled order releases its reservations and returns any reserved stock; it never touches revenue. | `cancelOrder` |
+| O7 | Delivered quantity is recorded per line; an order can be **partially delivered**. | `markDelivered` |
+| O8 | Once delivered, an order cannot be cancelled — it must come back as a return. | `cancelOrder` guard |
+
+## 2. Revenue, cost and cash
+
+| # | Rule | Enforced in |
+| --- | --- | --- |
+| F1 | Revenue and COGS are recognised **only at delivery**. Confirming or dispatching posts nothing financial. | `postDeliveryRecognition` |
+| F2 | COGS uses the weighted-average cost at the moment of delivery, captured on the order (`cogsTotal`) so history does not move when costs change. | `markDelivered` |
+| F3 | COD is a receivable (`1110`) from delivery until the courier settles. A settlement converts it to cash and books the courier fees as expense. | `postDeliveryRecognition`, `postCourierSettlement` |
+| F4 | A payment received before delivery is a liability to the customer (advance), not revenue. | `postOrderReceipt` |
+| F5 | Delivery charge collected from the customer is income; the courier's charge is expense. They are never netted silently. | `postings.ts` |
+
+## 3. Returns, refunds, exchanges
+
+| # | Rule | Enforced in |
+| --- | --- | --- |
+| R1 | Only delivered quantity is returnable; the cap is **delivered minus already returned** (excluding rejected returns). | `createReturn`, `GET /api/orders/:id/returnable` |
+| R2 | A return moves through `REQUESTED → APPROVED → (IN_TRANSIT) → RECEIVED → INSPECTED → COMPLETED`. Stock does **not** move until inspection. | `return-service` |
+| R3 | Inspection decides stock: `GOOD` returns to saleable, `DAMAGED`/`UNSALEABLE` go to the damaged bin and are written off at cost, `MISSING` moves nothing (the parcel lacked it). | `inspectReturn` |
+| R4 | The refundable amount is the original line value including its share of the order discount — not the current price. | `postSalesReturn` |
+| R5 | A refund can never exceed what the customer actually paid on that order. | `createRefund` |
+| R6 | Above that cap, the refund requires the `returns.refund_exception` permission **and** a written reason of 10+ characters. It is recorded as an exception in the audit log. | `createRefundAction` |
+| R7 | Refunds are capped per order, not per return, so three small returns cannot refund the same money three times. | `createRefund` |
+| R8 | A refund marked "not paid immediately" is `APPROVED` (a liability) and only becomes cash when `payRefund` runs. | `payRefund` |
+
+## 4. Stock
+
+| # | Rule | Enforced in |
+| --- | --- | --- |
+| S1 | Every stock change is a movement row. The balance is a cache derived from movements, never edited directly. | `adjustStock` |
+| S2 | Movement types are distinct: `PURCHASE_IN`, `SALE_ISSUE`, `TRANSFER_OUT/IN`, `TRANSFER_LOSS`, `ADJUSTMENT_IN/OUT`, `COUNT_VARIANCE`, `PRODUCTION_CONSUMED/IN`, `RETURN_IN`, `DAMAGED`. | `schema.prisma` |
+| S3 | A transfer dispatches from the source (stock leaves the source's availability) and stays "in transit" until received. | `dispatchTransfer` |
+| S4 | A transfer may be received short. The shortfall is written off as `TRANSFER_LOSS` at the **source** cost — not the destination's. | `receiveTransfer` |
+| S5 | A stock count snapshots `systemQty` when it **starts**, so what was counted can be compared to what the system believed at that moment. | `startStockCount` |
+| S6 | Posting a count creates adjustments for every line whose counted quantity differs by more than `stock.count_tolerance`. | `postStockCount` |
+| S7 | A count or adjustment requires a reason. "Correction" is not a reason. | zod schema, min length |
+| S8 | Damaged stock is tracked separately from saleable stock and never included in availability. | `InventoryBalance.quantityDamaged` |
+
+## 5. Purchasing and suppliers
+
+| # | Rule | Enforced in |
+| --- | --- | --- |
+| P1 | A purchase records landed cost: freight and other charges are allocated across lines (by value or quantity), so unit cost on receipt includes what it cost to get it there. | `createPurchase` |
+| P2 | Receiving is partial and repeatable; each receipt (GRN) increases stock and the supplier balance, and re-averages the cost. | `receivePurchase` |
+| P3 | You cannot receive more than was ordered (minus what was already received). | `receivePurchase` |
+| P4 | A supplier payment reduces the outstanding balance; it never changes stock or cost. | `postSupplierPayment` |
+| P5 | Supplier opening balances are honoured — the ledger shows `opening + billed − paid = outstanding`. | `supplierLedger` |
+| P6 | An expense is posted to the account mapped on its category; a category with no account cannot be used. | `postExpense` |
+
+## 6. Accounting
+
+| # | Rule | Enforced in |
+| --- | --- | --- |
+| A1 | Every entry balances to the paisa. | `validateJournalLines` |
+| A2 | One posting per `(source, sourceId)`. | `postJournal` |
+| A3 | Posted entries are never edited or deleted; corrections are reversals. | `reverseJournal` |
+| A4 | A reversal cannot itself be reversed. | `reverseJournal` |
+| A5 | No posting lands in a `LOCKED` or `CLOSED` period. | `findPeriodForDate` |
+| A6 | A `CLOSED` period can never be reopened; a `LOCKED` one can, with a reason. | `setPeriodStatusAction` |
+| A7 | System accounts cannot be deactivated or retyped — posting rules depend on them. | `saveAccountAction` |
+| A8 | Accounting periods cannot overlap. | `createPeriodAction` |
+| A9 | Manual journals need `accounting.post`; reversals need `accounting.reverse` and a written reason. | actions |
+
+## 7. Courier
+
+| # | Rule | Enforced in |
+| --- | --- | --- |
+| C1 | Only confirmed, stock-reserved orders can be submitted. | `submitOrder` |
+| C2 | The provider's status text is stored verbatim and never overwritten. Our state and manual overrides are separate columns. | `CourierConsignment` |
+| C3 | A submission timeout is `NEEDS_REVIEW`, never an automatic retry — the parcel may exist. | `submitOrder` |
+| C4 | A courier status override requires the `courier.override` permission and a 10+ character reason, and does not change stock or money. | `overrideCourierStatus` |
+| C5 | A courier return brings stock back to *awaiting inspection*; it is not saleable until someone inspects it. | `applyCourierReturn` |
+| C6 | A COD settlement posts only when every line is matched. Unmatched remainders are held, not allocated by guesswork. | `reconcileCourierPayment` |
+| C7 | One payment row per provider payment id; re-syncing the same statement creates nothing. | unique key + upsert |
+
+## 8. Access and audit
+
+| # | Rule | Enforced in |
+| --- | --- | --- |
+| X1 | Every server action and page re-checks permissions; hiding a button is not security. | `requirePermission` |
+| X2 | ADMIN implicitly holds all permissions; the last active administrator cannot be suspended or disabled. | `hasPermission`, `setUserStatusAction` |
+| X3 | A user with no store access sees no stock, orders or reports. | `storeScope` / `assertStoreAccess` |
+| X4 | Deactivating a store requires it to hold no stock and no open orders. | `setStoreActiveAction` |
+| X5 | Password changes revoke all other sessions; a reset forces a change at next login. | `changePasswordAction`, `resetPasswordAction` |
+| X6 | Discounts, overrides, refunds above the cap, period changes, setting changes and stock write-offs are all audited with actor, reason and previous value. | `recordAudit` |
+| X7 | The audit trail cannot be edited or deleted from the application. | no write path exists |
+
+---
+
+## 9. Acceptance walkthrough (use this after deploying)
+
+1. **Set up**: seed, log in as admin, change the password (forced). Install nothing else — the
+   seed already built the chart of accounts and settings.
+2. **Buy**: create a supplier, raise a purchase with freight, receive it partially. Check
+   `/inventory` shows the stock and `/accounting/journals` shows a purchase receipt entry that
+   balances. Check `/suppliers/[id]` shows the outstanding balance.
+3. **Sell**: create an order with a discount reason, confirm it. Stock should be reserved, not
+   issued. No revenue should appear in `/reports/sales` yet — this is the point of the design.
+4. **Deliver**: mark delivered. `/reports/sales` now shows revenue and COGS; `/reports/cod`
+   shows the COD receivable; the ledger has a delivery entry with `1110` debited.
+5. **Settle**: sync settlements (or pull one by id). Match every line, then reconcile.
+   `/reports/cod` empties, the cash receipt exists, and courier fees are an expense.
+6. **Return**: create a return for one unit, approve, receive, inspect it as `DAMAGED`. The unit
+   must **not** become saleable; a write-off entry appears. Then refund a smaller amount and
+   check the order's refunded total.
+7. **Try to break it**: refund more than was paid — the form demands an exception reason and the
+   server refuses without the permission. Post a journal that is one paisa out — refused. Lock
+   the current period — postings dated inside it are refused.
+8. **Audit**: `/audit` should contain every override, discount, refund exception and setting
+   change with your name on it.

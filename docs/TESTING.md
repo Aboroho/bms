@@ -1,0 +1,95 @@
+# Testing
+
+```bash
+npm test            # vitest run — 64 tests, 8 files, no database
+npm run typecheck   # tsc --noEmit
+npm run verify:all  # schema SQL + typecheck + tests
+npm run test:watch  # during development
+```
+
+## 1. Why these tests and not others
+
+This environment cannot run the Prisma native engines, so the suite is deliberately built from
+**pure logic**: the parts where a mistake is silent and expensive. A UI test would tell you a
+button is clickable; these tests tell you the books balance.
+
+Every test asserts a business rule, not an implementation detail. If a test needs a database to
+make its point, it belongs in the integration tier (§4) which is not yet built.
+
+## 2. What is covered
+
+| File | Tests | What it protects |
+| --- | --- | --- |
+| `tests/unit/money.test.ts` | 12 | rounding policy (2dp money, 4dp cost, 3dp qty), null handling, float-trap immunity, largest-remainder allocation always summing exactly |
+| `tests/unit/journal-validation.test.ts` | 9 | a journal cannot be unbalanced, one-sided, double-sided on a line, or empty; sub-paisa rounding tolerated, one paisa rejected |
+| `tests/unit/valuation.test.ts` | 8 | weighted-average recomputation on receipt, issue at current average, average reset at zero stock, transfer value conservation, no drift over 50 receipts |
+| `tests/unit/returns-eligibility.test.ts` | 7 | refund cap by returned value *and* by amount actually paid, per-order cap across multiple returns, no money created by rounding |
+| `tests/unit/permissions.test.ts` | 9 | ADMIN bypass, "all of" vs "any of" semantics, real role matrices (staff cannot refund/inspect, viewer cannot write), every role permission exists |
+| `tests/unit/documents.test.ts` | 5 | number format, zero padding past 6 digits, per-scope sequences, yearly reset |
+| `tests/unit/settings.test.ts` | 8 | unique/namespaced keys, valid groups, boolean and numeric defaults parse, safe shipped defaults, every setting is described |
+| `tests/unit/navigation.test.ts` | 6 | every sidebar link resolves to a real `page.tsx`, every declared permission exists, no duplicate routes, mobile bar stays small |
+
+## 3. How to add a test
+
+1. Put it next to its peers in `tests/unit/` and name it after the **rule**, not the function.
+2. Import from `@/…` (aliased to `src/` in `vitest.config.ts`).
+3. If the module starts with `import 'server-only'`, nothing to do — `tests/setup.ts` stubs it.
+4. If it touches `@/lib/db/prisma`, it will throw `Unit tests must not hit the database` — that
+   is intentional. Extract the pure rule and test that instead; see how
+   `returns-eligibility.test.ts` re-states the service arithmetic.
+5. Prefer a table of cases over repeated `it()` blocks when testing arithmetic.
+6. Assert on **money strings** (`toFixed(2)`), not on `Decimal` objects, so a formatting regression
+   is caught too.
+
+```ts
+import { describe, expect, it } from 'vitest';
+import { roundMoney } from '@/lib/formatting/money';
+
+describe('my rule', () => {
+  it('refuses to create money out of a rounding step', () => {
+    expect(roundMoney('0.005').toFixed(2)).toBe('0.01');
+  });
+});
+```
+
+## 4. Not yet automated (do these by hand, or build the tier)
+
+These need a real MySQL instance and are the highest-value next tests:
+
+| Area | Scenario | Expected |
+| --- | --- | --- |
+| Reservation | confirm an order with insufficient stock | order `ON_HOLD`, partial reservation kept, no negative stock |
+| Hold backfill | receive stock for a held order, run the job | reservation completed, order leaves `ON_HOLD` |
+| Delivery | mark delivered twice | second call is refused or idempotent; revenue posted once |
+| Settlement | reconcile with an unmatched line | refused; nothing posted |
+| Settlement | reconcile the same statement twice | second call returns "already reconciled", no duplicate journal |
+| Period lock | post a journal dated inside a locked period | `PERIOD_LOCKED`, transaction rolled back |
+| Transfer | receive short by 2 units | source writes off 2 units at source cost; destination gets the rest |
+| Production | outputs valued differently from inputs | preview shows the residual; posting refuses non-zero residual |
+| Refund | refund above paid amount without permission | refused |
+| Refund | refund above paid amount with permission and reason | posted as an exception, audited |
+
+Suggested shape for that tier: a `docker compose` MySQL + `prisma migrate deploy` + vitest with a
+per-test transaction rollback. That is deliberately out of scope here because the sandbox cannot
+run the engine — but the schema, the services and the invariants are ready for it.
+
+## 5. Manual acceptance walkthrough
+
+`docs/BUSINESS_RULES.md` §9 is the script: buy → sell → deliver → settle → return → try to break
+it → audit. Run it after every deploy. It exercises the exact paths that fail silently if a
+transaction boundary is wrong.
+
+## 6. Build gates
+
+A change is not done until all four pass:
+
+```bash
+node scripts/verify-schema-sql.mjs   # migration SQL still matches schema.prisma
+npm run typecheck                    # zero errors, no `any` shortcuts that hide a bug
+npm test                             # all green
+npm run build                        # all routes compile as pages
+```
+
+If you add a page, `navigation.test.ts` fails unless you add the nav entry **and** the page
+exists — that is on purpose. A sidebar link to a 404 is the most common regression in a
+growing app.

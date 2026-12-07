@@ -201,8 +201,10 @@ files, 9 domain modules, 74 Prisma models.
    settings and navigation. Still missing: service-level tests with a real (or containerised)
    database — reservations on confirm, hold backfill, settlement idempotency, period lock,
    transfer shortfall posting, production value conservation.
-3. **Docs (§ remaining)**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,
-   STEADFAST_INTEGRATION, DEPLOYMENT_HOSTINGER, BACKUP_AND_RECOVERY, TESTING.
+3. ~~Docs~~ **Done**: README, ARCHITECTURE, DATABASE, BUSINESS_RULES, API,
+   STEADFAST_INTEGRATION, DEPLOYMENT_HOSTINGER, BACKUP_AND_RECOVERY, TESTING — all in `docs/`.
+   Keep them updated when policy changes; each names the file that enforces the rule it
+   documents.
 4. Opening balances UI (accounts can hold opening balances; only `prisma` writes them today).
 5. Payroll / employees / cash sessions / owner movements — schema and posting helpers exist,
    no UI.
