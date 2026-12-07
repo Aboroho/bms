@@ -107,6 +107,13 @@ bucket/CDN; the rest of the app is unaffected.
 
 ## 6. First-run checklist
 
+0. `node scripts/doctor.mjs` (`npm run doctor`) → it checks environment variables, secret
+   strength, the Prisma engine binary, migration/model agreement, database reachability and
+   whether the database has actually been seeded. Exit codes: `0` ready, `1` blocking, `2` fine
+   but unseeded (expected before step 2). Add `--json` for machine output. **Run it here, on the
+   server** — a build produced on a laptop often ships the wrong engine binary, and the doctor
+   names that specifically instead of a generic "database error".
+
 1. `npm run db:migrate:deploy` → "Applying migration `0001_init`".
 2. `npm run db:seed` → prints permissions, roles, accounts, methods, channels, categories,
    settings, stores, admin status. It will **refuse** a weak `SEED_ADMIN_PASSWORD`.
@@ -146,14 +153,16 @@ down-migration note in this file before it is deployed.
 ## 9. Health checks after deploy
 
 ```bash
+npm run doctor                                        # 0 = ready
 curl -I https://example.com/login                    # 200
 curl -X POST https://example.com/api/jobs/maintenance # 403 without a secret — that is correct
 curl -X GET  -H "Authorization: Bearer $CRON_SECRET" \
      https://example.com/api/jobs/maintenance          # 200 with label + schedule
 ```
 
-Then in the UI: `/accounting` must show *ledger integrity verified*, and `/reports/inventory`
-must show *stock and ledger agree*. If either says otherwise, stop and read
+`npm run doctor` covers the machine-checkable half of this: env, engine, migration state and seed
+data. It cannot check business invariants — those need the UI: `/accounting` must show *ledger
+integrity verified*, and `/reports/inventory` must show *stock and ledger agree*. If either says otherwise, stop and read
 `docs/BACKUP_AND_RECOVERY.md` §6 before taking orders.
 
 ## 10. Troubleshooting

@@ -163,6 +163,7 @@ If you change this system, keep these true:
 
 ```bash
 npm test            # vitest, 94 tests, no database required
+npm run doctor      # preflight: env, Prisma engine, migrations, seed state
 npm run typecheck   # tsc --noEmit
 npm run verify:all  # schema SQL + typecheck + tests
 ```

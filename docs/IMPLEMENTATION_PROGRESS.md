@@ -195,9 +195,17 @@ files, 9 domain modules, 74 Prisma models.
 ## 9. Pending work (ordered)
 
 1. **End-to-end verification against a real MySQL instance.** Everything here is typechecked
-   and built; nothing has executed against a database (stub engines). The first deploy must
-   run `prisma migrate deploy`, `npm run db:seed`, then walk one order → delivery → COD
-   settlement → return → refund.
+   and built; nothing has executed against a database (stub engines, and this sandbox has no
+   MySQL server). What exists instead of a claim:
+   - `npm run doctor` (`scripts/doctor.mjs`) checks env, secret strength, the Prisma engine
+     binary, migration/model agreement, database reachability, applied-migration state and
+     whether the database is seeded. Exit codes 0 / 1 / 2, `--json` for automation. It was run
+     in this sandbox and correctly reported the stub engine and the missing database.
+   - The first deploy must run `prisma migrate deploy`, `npm run db:seed`, `npm run doctor`,
+     then walk one order → delivery → COD settlement → return → refund
+     (`docs/BUSINESS_RULES.md` §9).
+   - The service-level integration tier (real database, transaction rollback per test) is still
+     unwritten; `docs/TESTING.md` §4 lists the exact scenarios it must cover.
 2. **Broader automated tests.** 94 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
    settings declaration + wiring, opening-balance arithmetic, backorder queue selection,
