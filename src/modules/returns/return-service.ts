@@ -1,6 +1,6 @@
 import 'server-only';
 import { Prisma } from '@prisma/client';
-import { prisma } from '@/lib/db/prisma';
+import { prisma, type TxClient } from '@/lib/db/prisma';
 import { Decimal, roundMoney, roundQty, toDecimal } from '@/lib/formatting/money';
 import { AppError } from '@/lib/errors/app-error';
 import { logger } from '@/lib/logging/logger';
@@ -8,9 +8,16 @@ import { recordAudit } from '@/lib/utilities/audit';
 import { notify } from '@/lib/utilities/notifications';
 import { nextDocumentNumber } from '@/lib/utilities/documents';
 import type { ActiveSession } from '@/lib/auth/session';
-import { computeRefundEligibility } from '@/modules/inventory/calculations';
 import { postRefund, postSalesReturn } from '@/modules/accounting/postings';
 import { getSetting } from '@/lib/settings/settings-service';
+import {
+  assertReturnEligibleOrder,
+  eligibleDeliveredQuantity,
+  ensureLineStatusPortions,
+  moveDeliveredQuantityToReturnProcessing,
+  receiveReturnPortionQuantity,
+} from '@/modules/orders/line-status-service';
+import { receiveNonSellableStock, receiveStock } from '@/modules/inventory/inventory-service';
 
 /**
  * Returns, inspection, exchanges and refunds.
@@ -18,18 +25,17 @@ import { getSetting } from '@/lib/settings/settings-service';
  * Invariants:
  *  - Returns are always linked to original order items and never exceed the delivered /
  *    unreturned quantity for that line.
- *  - Physical receipt and inspection are required before anything is restocked. The
- *    inspection step is the only place stock moves back into inventory.
- *  - Approved (GOOD) items return to available stock; damaged items go to the damaged bin
- *    and are expensed at cost.
- *  - Refunds are capped at the eligible amount (what the customer actually paid for the
- *    returned units). An authorised exception above that cap is recorded and audited.
- *  - Sales return journals are posted at inspection; the cash refund posts separately when
- *    the money leaves the business, so no double counting occurs.
+ *  - Physical receipt with immediate disposition is the only return operation that moves stock.
+ *  - Sellable items return to available stock; damaged and non-sellable items stay unavailable.
+ *  - Refunds are capped by physically received return value and the customer's paid balance.
+ *    An authorised exception above that cap is recorded and audited.
+ *  - Each physical receipt posts its own sales-return journal; the cash refund posts separately
+ *    when the money leaves the business, so partial receipts and retries cannot double count.
  */
 
 export interface CreateReturnInput {
   orderId: string;
+  requestKey?: string;
   reason: string;
   notes?: string;
   items: Array<{ orderItemId: string; quantity: string | number }>;
@@ -39,17 +45,25 @@ export async function createReturn(session: ActiveSession, input: CreateReturnIn
   if (!input.items.length) throw AppError.validation('Select at least one item to return.');
 
   return prisma.$transaction(async (tx) => {
+    // Serialise return initiation per order so two operators cannot claim the same delivered
+    // quantity. The eligibility check and portion split then run in the same transaction.
+    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${input.orderId} FOR UPDATE`;
+    if (input.requestKey) {
+      const duplicate = await tx.return.findUnique({ where: { requestKey: input.requestKey } });
+      if (duplicate) {
+        if (duplicate.orderId !== input.orderId) throw AppError.conflict('This return request key belongs to a different order.');
+        return { returnId: duplicate.id, reference: duplicate.reference, refundableAmount: duplicate.refundableAmount, duplicate: true };
+      }
+    }
     const order = await tx.order.findUnique({
       where: { id: input.orderId },
-      include: { items: true, returnRecords: { include: { items: true } } },
+      include: { items: { include: { statusPortions: true } }, returnRecords: { include: { items: true } } },
     });
     if (!order) throw AppError.notFound('Order not found.');
-    if (!['DELIVERED', 'PARTIALLY_DELIVERED', 'DISPATCHED', 'RETURN_REQUESTED'].includes(order.status)) {
-      throw AppError.invalidTransition('Returns can only be recorded against dispatched or delivered orders.');
-    }
+    assertReturnEligibleOrder(order.status);
 
-    // Return window is operational policy, not a hard-coded rule: the owner sets it in
-    // Settings. It is measured from delivery, because that is when the customer received it.
+    // Ordinary returns retain the configurable SRS return window, measured from delivery.
+    // Exchange orders use their own linked-return workflow and do not call this function.
     const windowDays = await getSetting<number>('selling.return_window_days');
     if (order.deliveredAt && windowDays > 0) {
       const deadline = new Date(order.deliveredAt.getTime() + windowDays * 86_400_000);
@@ -57,121 +71,302 @@ export async function createReturn(session: ActiveSession, input: CreateReturnIn
         throw AppError.validation(
           `The return window has closed: this order was delivered ${Math.floor(
             (Date.now() - order.deliveredAt.getTime()) / 86_400_000,
-          )} days ago and the policy allows ${windowDays}. An administrator can raise the window in Settings, but existing documents are never rewritten.`,
+          )} days ago and the policy allows ${windowDays}.`,
         );
       }
     }
 
-    const previouslyReturned = new Map<string, Prisma.Decimal>();
-    for (const existing of order.returnRecords) {
-      if (['REJECTED', 'CANCELLED'].includes(existing.status)) continue;
-      for (const item of existing.items) {
-        previouslyReturned.set(
-          item.orderItemId,
-          (previouslyReturned.get(item.orderItemId) ?? new Decimal(0)).plus(item.quantity),
-        );
-      }
-    }
-
-    const reference = await nextDocumentNumber(tx, 'RETURN');
-    const lines = input.items.map((line) => {
-      const orderItem = order.items.find((i) => i.id === line.orderItemId);
-      if (!orderItem) throw AppError.validation('One of the selected items does not belong to this order.');
+    const requested = new Map<string, Prisma.Decimal>();
+    for (const line of input.items) {
       const qty = roundQty(toDecimal(line.quantity));
       if (qty.lessThanOrEqualTo(0)) throw AppError.validation('Return quantity must be greater than zero.');
-      const already = previouslyReturned.get(orderItem.id) ?? new Decimal(0);
-      const returnable = roundQty(orderItem.deliveredQuantity.minus(already));
-      if (qty.greaterThan(returnable)) {
-        throw AppError.validation(
-          `Cannot return ${qty.toString()} of ${orderItem.sku} — only ${returnable.toString()} delivered and not yet returned.`,
-        );
-      }
-      const eligibility = computeRefundEligibility({
-        orderedQty: orderItem.quantity,
-        lineTotal: orderItem.lineTotal,
-        alreadyReturnedQty: already,
-        returnQty: qty,
-        orderPaidTotal: order.grandTotal,
-        alreadyRefundedTotal: order.refundedTotal,
-      });
-      return {
-        orderItem,
-        quantity: qty,
-        unitRefund: eligibility.unitRefund,
-        refundAmount: eligibility.refundAmount,
-        costBasisUnit: orderItem.costBasisUnit,
-      };
-    });
+      requested.set(line.orderItemId, (requested.get(line.orderItemId) ?? new Decimal(0)).plus(qty));
+    }
 
-    const refundable = roundMoney(lines.reduce<Prisma.Decimal>((a, l) => a.plus(l.refundAmount), new Decimal(0)));
-
+    await ensureLineStatusPortions(tx, order.id, 'DELIVERED');
+    const reference = await nextDocumentNumber(tx, 'RETURN');
     const created = await tx.return.create({
       data: {
         reference,
+        requestKey: input.requestKey ?? null,
         orderId: order.id,
         customerId: order.customerId,
         storeId: order.storeId,
         status: 'REQUESTED',
         reason: input.reason,
         notes: input.notes ?? null,
-        refundableAmount: refundable,
-        items: {
-          create: lines.map((l) => ({
-            orderItemId: l.orderItem.id,
-            variantId: l.orderItem.variantId,
-            quantity: l.quantity,
-            unitRefund: l.unitRefund,
-            refundAmount: l.refundAmount,
-            costBasisUnit: l.costBasisUnit,
-          })),
-        },
       },
-      include: { items: true },
     });
 
-    await tx.order.update({ where: { id: order.id }, data: { status: 'RETURN_REQUESTED' } });
+    const returnLines: Array<{ orderItemId: string; quantity: Prisma.Decimal; unitRefund: Prisma.Decimal }> = [];
+    for (const [orderItemId, qty] of requested) {
+      const orderItem = order.items.find((item) => item.id === orderItemId);
+      if (!orderItem) throw AppError.validation('One of the selected items does not belong to this order.');
+      const eligible = eligibleDeliveredQuantity(orderItem.statusPortions);
+      if (qty.greaterThan(eligible)) {
+        throw AppError.validation(`Cannot return ${qty.toString()} of ${orderItem.sku} — only ${eligible.toString()} delivered unit(s) are eligible.`);
+      }
+      const unitRefund = roundMoney(orderItem.lineTotal.dividedBy(orderItem.quantity.isZero() ? 1 : orderItem.quantity));
+      returnLines.push({ orderItemId, quantity: qty, unitRefund });
+    }
+
+    const requestedValue = roundMoney(returnLines.reduce((total, line) => total.plus(line.unitRefund.times(line.quantity)), new Decimal(0)));
+    const reservedRefunds = roundMoney(
+      (
+        await tx.refund.aggregate({
+          where: { orderId: order.id, status: { in: ['APPROVED', 'PAID', 'PENDING'] } },
+          _sum: { amount: true },
+        })
+      )._sum.amount ?? 0,
+    );
+    const paidRemaining = roundMoney(Decimal.max(order.paidTotal.minus(reservedRefunds), new Decimal(0)));
+    const refundable = Decimal.min(requestedValue, paidRemaining);
+    let allocatedRefund = new Decimal(0);
+
+    for (const [index, line] of returnLines.entries()) {
+      const portions = await moveDeliveredQuantityToReturnProcessing(tx, {
+        orderItemId: line.orderItemId,
+        quantity: line.quantity,
+        status: 'RETURN_PROCESSING',
+        source: 'MANUAL',
+        actorId: session.user.id,
+        reason: input.reason,
+        reference,
+        returnId: created.id,
+        restoreStatus: 'DELIVERED',
+        restoreStatusSource: 'INHERITED',
+      });
+      for (const portion of portions) {
+        const isLast = index === returnLines.length - 1 && portion.id === portions[portions.length - 1].id;
+        const share = requestedValue.isZero()
+          ? new Decimal(0)
+          : isLast
+            ? refundable.minus(allocatedRefund)
+            : roundMoney(refundable.times(portion.quantity).times(line.unitRefund).dividedBy(requestedValue));
+        const refundAmount = share.isNegative() ? new Decimal(0) : share;
+        allocatedRefund = allocatedRefund.plus(refundAmount);
+        await tx.returnItem.create({
+          data: {
+            returnId: created.id,
+            orderItemId: line.orderItemId,
+            variantId: order.items.find((item) => item.id === line.orderItemId)!.variantId,
+            quantity: portion.quantity,
+            unitRefund: line.unitRefund,
+            refundAmount,
+            costBasisUnit: order.items.find((item) => item.id === line.orderItemId)!.costBasisUnit,
+            statusPortionId: portion.id,
+          },
+        });
+      }
+    }
+
+    await tx.return.update({ where: { id: created.id }, data: { refundableAmount: refundable } });
     await tx.orderStatusHistory.create({
       data: {
         orderId: order.id,
-        dimension: 'order',
-        fromStatus: order.status,
-        toStatus: 'RETURN_REQUESTED',
+        dimension: 'line_item',
+        fromStatus: 'DELIVERED',
+        toStatus: 'RETURN_PROCESSING',
         actorId: session.user.id,
-        reason: `Return ${reference} requested`,
+        reason: `Return ${reference} requested — selected quantities only`,
       },
     });
     await recordAudit(tx, session, {
-      action: 'return.create',
+      action: 'return.processing_initiated',
       entityType: 'Return',
       entityId: created.id,
       storeId: order.storeId,
-      summary: `Return ${reference} requested for ${order.orderNumber} (${lines.length} lines, refundable ${refundable.toFixed(2)})`,
+      summary: `Return ${reference} initiated for ${order.orderNumber}; selected quantities are Return Processing (no stock added)`,
+      metadata: { refundableAmount: refundable.toFixed(2), lines: returnLines.length },
+    });
+    await notify(tx, {
+      type: 'ACTION_REQUIRED',
+      title: `Return ${reference} awaits physical receipt`,
+      message: 'No stock has been added. Receive the item and choose its disposition when it arrives.',
+      link: `/orders/${order.id}`,
+      orderId: order.id,
     });
 
     return { returnId: created.id, reference, refundableAmount: refundable };
   });
 }
 
-/** Mark a return as physically received (goods in hand, waiting for inspection). */
-export async function receiveReturn(session: ActiveSession, returnId: string) {
+/** Legacy receipt endpoint retained for compatibility; v3 receipt must include disposition. */
+export async function receiveReturn(_session: ActiveSession, _returnId: string): Promise<never> {
+  throw AppError.invalidTransition('Use physical receipt with an immediate Sellable, Damaged or Non-Sellable disposition.');
+}
+
+export interface ReceiveReturnInput {
+  returnId: string;
+  idempotencyKey: string;
+  storeId: string;
+  notes?: string;
+  items: Array<{
+    returnItemId: string;
+    quantity: string | number;
+    disposition: 'SELLABLE' | 'DAMAGED' | 'NON_SELLABLE';
+  }>;
+}
+
+/**
+ * Physical receipt and stock disposition are one operation. Return Processing never calls
+ * this function, so a request alone can never increase inventory.
+ */
+export async function receiveReturnWithDisposition(session: ActiveSession, input: ReceiveReturnInput) {
+  if (!input.items.length) throw AppError.validation('Enter at least one received quantity.');
+
   return prisma.$transaction(async (tx) => {
-    const record = await tx.return.findUnique({ where: { id: returnId } });
+    await tx.$queryRaw`SELECT id FROM returns WHERE id = ${input.returnId} FOR UPDATE`;
+    const duplicate = await tx.returnReceipt.findUnique({
+      where: { idempotencyKey: input.idempotencyKey },
+      include: { returnRecord: { select: { orderId: true } } },
+    });
+    if (duplicate) {
+      if (duplicate.returnId !== input.returnId) throw AppError.conflict('This receipt key belongs to a different return.');
+      return { receiptId: duplicate.id, orderId: duplicate.returnRecord.orderId, restockCost: new Decimal(0), damagedCost: new Decimal(0), duplicate: true };
+    }
+    const record = await tx.return.findUnique({
+      where: { id: input.returnId },
+      include: { items: true, order: { include: { items: true } } },
+    });
     if (!record) throw AppError.notFound('Return not found.');
-    if (!['APPROVED', 'REQUESTED', 'IN_TRANSIT'].includes(record.status)) {
+    if (!['REQUESTED', 'APPROVED', 'IN_TRANSIT', 'RECEIVED', 'INSPECTED'].includes(record.status)) {
       throw AppError.invalidTransition(`A return in status ${record.status} cannot be received.`);
     }
+
+    const quantities = new Map<string, Prisma.Decimal>();
+    for (const line of input.items) {
+      const qty = roundQty(toDecimal(line.quantity));
+      if (qty.lessThanOrEqualTo(0)) throw AppError.validation('Received quantity must be greater than zero.');
+      quantities.set(line.returnItemId, (quantities.get(line.returnItemId) ?? new Decimal(0)).plus(qty));
+    }
+
+    const receipt = await tx.returnReceipt.create({
+      data: {
+        idempotencyKey: input.idempotencyKey,
+        returnId: record.id,
+        storeId: input.storeId,
+        receivedById: session.user.id,
+        notes: input.notes ?? null,
+      },
+    });
+
+    let restockCost = new Decimal(0);
+    let damagedCost = new Decimal(0);
+    let refundableReceived = new Decimal(0);
+    for (const [returnItemId, qty] of quantities) {
+      const line = record.items.find((item) => item.id === returnItemId);
+      if (!line) throw AppError.validation('One of the received items does not belong to this return.');
+      const outstanding = roundQty(line.quantity.minus(line.physicallyReceivedQuantity));
+      if (qty.greaterThan(outstanding)) {
+        throw AppError.validation(`Cannot receive ${qty.toString()} of this item — only ${outstanding.toString()} remains expected.`);
+      }
+      const portions = await receiveReturnPortionQuantity(tx, {
+        returnId: record.id,
+        orderItemId: line.orderItemId,
+        quantity: qty,
+        disposition: input.items.find((item) => item.returnItemId === returnItemId)!.disposition,
+        actorId: session.user.id,
+        reason: `Physical return receipt ${record.reference}`,
+        reference: receipt.id,
+      });
+
+      for (const portion of portions) {
+        const cost = roundMoney(portion.quantity.times(line.costBasisUnit));
+        if (portion.disposition === 'SELLABLE') {
+          await receiveStock(tx, {
+            storeId: input.storeId,
+            variantId: line.variantId,
+            quantity: portion.quantity,
+            receivedValue: cost,
+            type: 'RETURN_RESTOCK',
+            referenceType: 'return',
+            referenceId: record.id,
+            returnId: record.id,
+            notes: `Sellable physical return — ${record.reference}`,
+            performedById: session.user.id,
+          });
+          restockCost = restockCost.plus(cost);
+        } else {
+          await receiveNonSellableStock(tx, {
+            storeId: input.storeId,
+            variantId: line.variantId,
+            quantity: portion.quantity,
+            unitCost: line.costBasisUnit,
+            disposition: portion.disposition as 'DAMAGED' | 'NON_SELLABLE',
+            returnId: record.id,
+            reference: record.reference,
+            performedById: session.user.id,
+          });
+          damagedCost = damagedCost.plus(cost);
+        }
+      }
+
+      await tx.returnReceiptItem.create({
+        data: { receiptId: receipt.id, returnItemId, quantity: qty, disposition: input.items.find((item) => item.returnItemId === returnItemId)!.disposition },
+      });
+      const disposition = input.items.find((item) => item.returnItemId === returnItemId)!.disposition;
+      await tx.returnItem.update({
+        where: { id: line.id },
+        data: {
+          physicallyReceivedQuantity: line.physicallyReceivedQuantity.plus(qty),
+          restockedQuantity: line.restockedQuantity.plus(disposition === 'SELLABLE' ? qty : 0),
+          damagedQuantity: line.damagedQuantity.plus(disposition === 'DAMAGED' ? qty : 0),
+          nonSellableQuantity: line.nonSellableQuantity.plus(disposition === 'NON_SELLABLE' ? qty : 0),
+          inspectionResult: disposition === 'SELLABLE' ? 'GOOD' : disposition === 'DAMAGED' ? 'DAMAGED' : 'UNSALEABLE',
+        },
+      });
+      await tx.orderItem.update({
+        where: { id: line.orderItemId },
+        data: { returnedQuantity: { increment: qty } },
+      });
+      refundableReceived = refundableReceived.plus(roundMoney(line.refundAmount.times(qty).dividedBy(line.quantity.isZero() ? 1 : line.quantity)));
+    }
+
+    // Re-read because the loop updated the receipt counters.
+    const refreshed = await tx.returnItem.findMany({ where: { returnId: record.id } });
+    const allReceived = refreshed.every((line) => line.physicallyReceivedQuantity.greaterThanOrEqualTo(line.quantity));
     await tx.return.update({
-      where: { id: returnId },
-      data: { status: 'RECEIVED', receivedAt: new Date() },
+      where: { id: record.id },
+      data: {
+        status: allReceived ? (record.exchangeOrderId ? 'COMPLETED' : 'INSPECTED') : 'RECEIVED',
+        receivedAt: record.receivedAt ?? new Date(),
+        inspectedAt: allReceived ? new Date() : record.inspectedAt,
+        inspectedById: allReceived ? session.user.id : record.inspectedById,
+        completedAt: allReceived && record.exchangeOrderId ? new Date() : record.completedAt,
+        restockAmount: { increment: restockCost },
+        damagedAmount: { increment: damagedCost },
+      },
+    });
+    await postSalesReturn(tx, {
+      returnId: record.id,
+      sourceId: receipt.id,
+      reference: record.reference,
+      orderNumber: record.order.orderNumber,
+      storeId: input.storeId,
+      entryDate: new Date(),
+      refundableAmount: refundableReceived,
+      restockCost,
+      damagedCost,
+      alreadyPaid: false,
+      postedById: session.user.id,
     });
     await recordAudit(tx, session, {
-      action: 'return.received',
-      entityType: 'Return',
-      entityId: returnId,
-      storeId: record.storeId,
-      summary: `Return ${record.reference} marked as physically received`,
+      action: 'return.physically_received',
+      entityType: 'ReturnReceipt',
+      entityId: receipt.id,
+      storeId: input.storeId,
+      summary: `Return ${record.reference} physically received with immediate stock disposition`,
+      metadata: { restockCost: restockCost.toFixed(2), damagedCost: damagedCost.toFixed(2), refundableReceived: refundableReceived.toFixed(2) },
     });
-    return { ok: true };
+    await notify(tx, {
+      type: 'SUCCESS',
+      title: `Return ${record.reference} received`,
+      message: 'Physical receipt and stock disposition were recorded. Only sellable units increased available stock.',
+      link: `/orders/${record.orderId}`,
+      orderId: record.orderId,
+    });
+    return { receiptId: receipt.id, orderId: record.orderId, restockCost, damagedCost };
   });
 }
 
@@ -186,160 +381,34 @@ export interface InspectionInput {
   }>;
 }
 
-/**
- * Inspect returned items. This is the step that moves stock and posts the sales-return
- * journal. Restocked units go to on-hand; damaged units go to the damaged bin and are
- * expensed at their original cost basis.
- */
-export async function inspectReturn(session: ActiveSession, input: InspectionInput) {
-  if (!input.items.length) throw AppError.validation('Record an inspection result for every returned line.');
+/** Legacy inspection is disabled: stock may move only through receipt-with-disposition. */
+export async function inspectReturn(_session: ActiveSession, _input: InspectionInput): Promise<never> {
+  throw AppError.invalidTransition('Inspection without physical receipt is disabled. Receive the item with its stock disposition instead.');
+}
 
-  return prisma.$transaction(async (tx) => {
-    const record = await tx.return.findUnique({
-      where: { id: input.returnId },
-      include: { items: true, order: true },
-    });
-    if (!record) throw AppError.notFound('Return not found.');
-    if (!['RECEIVED', 'INSPECTED'].includes(record.status)) {
-      throw AppError.invalidTransition('The return must be physically received before inspection.');
-    }
-
-    let restockCost = new Decimal(0);
-    let damagedCost = new Decimal(0);
-    let restockValue = new Decimal(0);
-    let damagedValue = new Decimal(0);
-
-    for (const line of record.items) {
-      const result = input.items.find((i) => i.returnItemId === line.id);
-      if (!result) throw AppError.validation('Every returned line needs an inspection result.');
-
-      if (result.result === 'MISSING') {
-        await tx.returnItem.update({
-          where: { id: line.id },
-          data: { inspectionResult: 'MISSING', inspectionNotes: result.notes ?? null, restockedQuantity: new Decimal(0), damagedQuantity: new Decimal(0) },
-        });
-        continue;
-      }
-
-      const goodQty =
-        result.restockQuantity !== undefined
-          ? roundQty(toDecimal(result.restockQuantity))
-          : result.result === 'GOOD'
-            ? roundQty(line.quantity)
-            : new Decimal(0);
-      const damagedQty =
-        result.damagedQuantity !== undefined
-          ? roundQty(toDecimal(result.damagedQuantity))
-          : result.result === 'GOOD'
-            ? new Decimal(0)
-            : roundQty(line.quantity);
-
-      if (goodQty.plus(damagedQty).greaterThan(line.quantity)) {
-        throw AppError.validation('Restocked + damaged quantities cannot exceed the returned quantity.');
-      }
-
-      const costPerUnit = line.costBasisUnit;
-      restockCost = restockCost.plus(roundMoney(goodQty.times(costPerUnit)));
-      damagedCost = damagedCost.plus(roundMoney(damagedQty.times(costPerUnit)));
-
-      if (record.storeId) {
-        if (goodQty.greaterThan(0)) {
-          const { receiveStock } = await import('@/modules/inventory/inventory-service');
-          const res = await receiveStock(tx, {
-            storeId: record.storeId,
-            variantId: line.variantId,
-            quantity: goodQty,
-            receivedValue: roundMoney(goodQty.times(costPerUnit)),
-            type: 'RETURN_RESTOCK',
-            referenceType: 'return',
-            referenceId: record.id,
-            returnId: record.id,
-            notes: 'Returned goods restocked after inspection',
-            performedById: session.user.id,
-          });
-          restockValue = restockValue.plus(res.inventoryValue.isZero() ? roundMoney(goodQty.times(costPerUnit)) : roundMoney(goodQty.times(costPerUnit)));
-        }
-        if (damagedQty.greaterThan(0)) {
-          // Damaged units never enter saleable stock; they are booked straight into the
-          // damaged bin, preserving the original cost basis for the write-off.
-          await tx.inventoryBalance.upsert({
-            where: { storeId_variantId: { storeId: record.storeId, variantId: line.variantId } },
-            create: { storeId: record.storeId, variantId: line.variantId, quantityDamaged: damagedQty },
-            update: { quantityDamaged: { increment: damagedQty } },
-          });
-          await tx.inventoryMovement.create({
-            data: {
-              storeId: record.storeId,
-              variantId: line.variantId,
-              type: 'RETURN_DAMAGED',
-              fromBin: 'AWAITING_INSPECTION',
-              toBin: 'DAMAGED',
-              quantity: damagedQty,
-              unitCost: costPerUnit,
-              totalCost: roundMoney(damagedQty.times(costPerUnit)),
-              quantityBefore: 0,
-              quantityAfter: 0,
-              returnId: record.id,
-              referenceType: 'return',
-              referenceId: record.id,
-              notes: `Damaged on return inspection — ${result.notes ?? record.reason}`.slice(0, 400),
-              performedById: session.user.id,
-            },
-          });
-          damagedValue = damagedValue.plus(roundMoney(damagedQty.times(costPerUnit)));
-        }
-      }
-
-      await tx.returnItem.update({
-        where: { id: line.id },
-        data: {
-          inspectionResult: result.result,
-          inspectionNotes: result.notes ?? null,
-          restockedQuantity: goodQty,
-          damagedQuantity: damagedQty,
-        },
-      });
-    }
-
-    await tx.return.update({
-      where: { id: record.id },
-      data: {
-        status: 'INSPECTED',
-        inspectedAt: new Date(),
-        inspectedById: session.user.id,
-        restockAmount: restockCost,
-        damagedAmount: damagedCost,
-      },
-    });
-
-    await postSalesReturn(tx, {
-      returnId: record.id,
-      reference: record.reference,
-      orderNumber: record.order.orderNumber,
-      storeId: record.storeId,
-      entryDate: new Date(),
-      refundableAmount: record.refundableAmount,
-      restockCost,
-      damagedCost,
-      alreadyPaid: false,
-      postedById: session.user.id,
-    });
-
-    await recordAudit(tx, session, {
-      action: 'return.inspected',
-      entityType: 'Return',
-      entityId: record.id,
-      storeId: record.storeId,
-      summary: `Return ${record.reference} inspected — restocked ${restockCost.toFixed(2)}, damaged ${damagedCost.toFixed(2)}`,
-      metadata: { restockValue: restockValue.toFixed(2), damagedValue: damagedValue.toFixed(2) },
-    });
-
-    return { ok: true, restockCost, damagedCost };
+/** Refundable value is earned only when the returned goods physically arrive. */
+export async function refundableReturnBalance(tx: TxClient, input: { orderId: string; returnId?: string }) {
+  const returns = await tx.return.findMany({
+    where: { orderId: input.orderId, ...(input.returnId ? { id: input.returnId } : {}) },
+    include: { items: true, refunds: { where: { status: { in: ['APPROVED', 'PAID', 'PENDING'] } } } },
   });
+  if (input.returnId && returns.length === 0) throw AppError.validation('The selected return does not belong to this order.');
+  let received = new Decimal(0);
+  let refunded = new Decimal(0);
+  for (const record of returns) {
+    refunded = refunded.plus(record.refunds.reduce((total, refund) => total.plus(refund.amount), new Decimal(0)));
+    for (const line of record.items) {
+      if (line.physicallyReceivedQuantity.greaterThan(0)) {
+        received = received.plus(roundMoney(line.refundAmount.times(line.physicallyReceivedQuantity).dividedBy(line.quantity.isZero() ? 1 : line.quantity)));
+      }
+    }
+  }
+  return roundMoney(Decimal.max(received.minus(refunded), new Decimal(0)));
 }
 
 export interface RefundInput {
   orderId: string;
+  requestKey?: string;
   returnId?: string;
   exchangeId?: string;
   amount: string | number;
@@ -362,8 +431,16 @@ export async function createRefund(
   options: { canException: boolean; payImmediately?: boolean } = { canException: false, payImmediately: true },
 ) {
   return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${input.orderId} FOR UPDATE`;
     const order = await tx.order.findUnique({ where: { id: input.orderId }, include: { returnRecords: true } });
     if (!order) throw AppError.notFound('Order not found.');
+    if (input.requestKey) {
+      const duplicate = await tx.refund.findUnique({ where: { requestKey: input.requestKey } });
+      if (duplicate) {
+        if (duplicate.orderId !== order.id) throw AppError.conflict('This refund key belongs to a different order.');
+        return { refundId: duplicate.id, reference: duplicate.reference, amount: duplicate.amount, isException: duplicate.isException, duplicate: true };
+      }
+    }
 
     const amount = roundMoney(toDecimal(input.amount));
     if (amount.lessThanOrEqualTo(0)) throw AppError.validation('Refund amount must be greater than zero.');
@@ -376,7 +453,9 @@ export async function createRefund(
         })
       )._sum.amount ?? 0,
     );
-    const maxRefundable = roundMoney(order.paidTotal.greaterThan(0) ? order.paidTotal.minus(previouslyRefunded) : order.grandTotal.minus(previouslyRefunded));
+    const paidBalance = roundMoney(Decimal.max(order.paidTotal.minus(previouslyRefunded), new Decimal(0)));
+    const returnBalance = await refundableReturnBalance(tx, { orderId: order.id, returnId: input.returnId });
+    const maxRefundable = Decimal.min(paidBalance, returnBalance);
 
     if (amount.greaterThan(maxRefundable)) {
       if (!input.exception || !options.canException) {
@@ -395,10 +474,12 @@ export async function createRefund(
     const refund = await tx.refund.create({
       data: {
         reference,
+        requestKey: input.requestKey ?? null,
         orderId: order.id,
         returnId: input.returnId ?? null,
         exchangeId: input.exchangeId ?? null,
         amount,
+        payableAmount: Decimal.min(amount, returnBalance),
         method: input.method,
         status: paid ? 'PAID' : 'APPROVED',
         reason: input.reason ?? null,
@@ -418,6 +499,7 @@ export async function createRefund(
         storeId: order.storeId,
         entryDate: refund.paidAt ?? new Date(),
         amount,
+        payableAmount: refund.payableAmount,
         method: input.method,
         postedById: session.user.id,
         orderId: order.id,
@@ -437,12 +519,16 @@ export async function createRefund(
     if (input.returnId) {
       const record = await tx.return.findUnique({ where: { id: input.returnId } });
       if (record) {
+        // Approved-but-unpaid refunds reserve eligibility through refundableReturnBalance,
+        // but only money actually disbursed may complete the return.
+        const totalRefunded = roundMoney(record.refundTotal.plus(paid ? amount : new Decimal(0)));
+        const fullyRefunded = totalRefunded.greaterThanOrEqualTo(record.refundableAmount) && record.refundableAmount.greaterThan(0);
         await tx.return.update({
           where: { id: record.id },
           data: {
-            refundTotal: roundMoney(record.refundTotal.plus(amount)),
-            status: record.status === 'INSPECTED' ? 'COMPLETED' : record.status,
-            completedAt: record.status === 'INSPECTED' ? new Date() : record.completedAt,
+            refundTotal: totalRefunded,
+            status: fullyRefunded && ['INSPECTED', 'RECEIVED'].includes(record.status) ? 'COMPLETED' : record.status,
+            completedAt: fullyRefunded && ['INSPECTED', 'RECEIVED'].includes(record.status) ? new Date() : record.completedAt,
           },
         });
       }
@@ -484,197 +570,25 @@ export interface ExchangeInput {
  *  - The price difference (new value − returned value − charge) is added to or refunded
  *    to the customer. Positive = customer pays, negative = we refund.
  */
-export async function createExchange(session: ActiveSession, input: ExchangeInput) {
-  return prisma.$transaction(async (tx) => {
-    const order = await tx.order.findUnique({
-      where: { id: input.orderId },
-      include: { items: true, returnRecords: { include: { items: true } } },
-    });
-    if (!order) throw AppError.notFound('Order not found.');
-    if (!input.returnedItems.length || !input.newItems.length) {
-      throw AppError.validation('An exchange needs at least one returned item and one new item.');
-    }
-
-    const previouslyReturned = new Map<string, Prisma.Decimal>();
-    for (const existing of order.returnRecords) {
-      if (['REJECTED', 'CANCELLED'].includes(existing.status)) continue;
-      for (const item of existing.items) {
-        previouslyReturned.set(item.orderItemId, (previouslyReturned.get(item.orderItemId) ?? new Decimal(0)).plus(item.quantity));
-      }
-    }
-
-    let returnedValue = new Decimal(0);
-    const inLines = input.returnedItems.map((line) => {
-      const orderItem = order.items.find((i) => i.id === line.orderItemId);
-      if (!orderItem) throw AppError.validation('A returned item does not belong to this order.');
-      const qty = roundQty(toDecimal(line.quantity));
-      const already = previouslyReturned.get(orderItem.id) ?? new Decimal(0);
-      const returnable = roundQty(orderItem.deliveredQuantity.minus(already));
-      if (qty.lessThanOrEqualTo(0) || qty.greaterThan(returnable)) {
-        throw AppError.validation(`Invalid exchange quantity for ${orderItem.sku} (returnable ${returnable.toString()}).`);
-      }
-      const unitPrice = roundMoney(orderItem.lineTotal.dividedBy(orderItem.quantity.isZero() ? 1 : orderItem.quantity));
-      returnedValue = returnedValue.plus(roundMoney(unitPrice.times(qty)));
-      return { orderItem, qty, unitPrice };
-    });
-
-    const variantIds = input.newItems.map((i) => i.variantId);
-    const variants = await tx.productVariant.findMany({
-      where: { id: { in: variantIds } },
-      include: { product: true, inventory: { where: { storeId: order.storeId } } },
-    });
-    const variantMap = new Map(variants.map((v) => [v.id, v]));
-
-    let newValue = new Decimal(0);
-    const outLines = input.newItems.map((line) => {
-      const variant = variantMap.get(line.variantId);
-      if (!variant) throw AppError.validation('One of the new items no longer exists.');
-      const qty = roundQty(toDecimal(line.quantity));
-      if (qty.lessThanOrEqualTo(0)) throw AppError.validation('New item quantity must be greater than zero.');
-      const price = roundMoney(toDecimal(variant.discountPriceOverride ?? variant.product.baseDiscountPrice ?? variant.priceOverride ?? variant.product.basePrice));
-      newValue = newValue.plus(roundMoney(price.times(qty)));
-      const balance = variant.inventory[0];
-      const available = balance ? balance.quantityOnHand.minus(balance.quantityReserved) : new Decimal(0);
-      if (available.lessThan(qty)) {
-        throw AppError.insufficientStock(`Not enough stock for ${variant.sku} to complete this exchange.`);
-      }
-      return { variant, qty, price };
-    });
-
-    const charge = roundMoney(toDecimal(input.exchangeCharge ?? 0));
-    if (charge.isNegative()) throw AppError.validation('An exchange charge cannot be negative.');
-    const priceDifference = roundMoney(newValue.minus(returnedValue).plus(charge));
-    const reference = await nextDocumentNumber(tx, 'EXCHANGE');
-
-    const exchange = await tx.exchange.create({
-      data: {
-        reference,
-        orderId: order.id,
-        status: 'RECEIVED',
-        reason: input.reason,
-        exchangeCharge: charge,
-        chargeReason: input.chargeReason ?? null,
-        priceDifference,
-        notes: input.notes ?? null,
-        items: {
-          create: [
-            ...inLines.map((l) => ({
-              direction: 'IN' as const,
-              orderItemId: l.orderItem.id,
-              variantId: l.orderItem.variantId,
-              quantity: l.qty,
-              unitPrice: l.unitPrice,
-              lineTotal: roundMoney(l.unitPrice.times(l.qty)),
-            })),
-            ...outLines.map((l) => ({
-              direction: 'OUT' as const,
-              variantId: l.variant.id,
-              quantity: l.qty,
-              unitPrice: l.price,
-              lineTotal: roundMoney(l.price.times(l.qty)),
-            })),
-          ],
-        },
-      },
-      include: { items: true },
-    });
-
-    // Returned units come back into stock; new units leave stock. Both use the inventory
-    // service so the ledger stays authoritative, and both keep the *actual* cost the inventory
-    // engine applied — the returned unit at the cost the original order sold it for, the outgoing
-    // unit at today's weighted average. Guessing either would make the COGS legs drift.
-    const { receiveStock, adjustStock } = await import('@/modules/inventory/inventory-service');
-    let returnedCost = new Decimal(0);
-    let outgoingCost = new Decimal(0);
-
-    for (const line of inLines) {
-      const cost = roundMoney(line.qty.times(line.orderItem.costBasisUnit));
-      await receiveStock(tx, {
-        storeId: order.storeId,
-        variantId: line.orderItem.variantId,
-        quantity: line.qty,
-        receivedValue: cost,
-        type: 'RETURN_RESTOCK',
-        referenceType: 'exchange',
-        referenceId: exchange.id,
-        notes: `Exchange return ${reference}`,
-        performedById: session.user.id,
-      });
-      // Inventory rises by exactly the value handed to receiveStock (weighted average recalculates
-      // the unit cost, it does not revalue the receipt).
-      returnedCost = returnedCost.plus(cost);
-    }
-    for (const line of outLines) {
-      const result = await adjustStock(tx, {
-        storeId: order.storeId,
-        variantId: line.variant.id,
-        quantity: line.qty,
-        bin: 'ON_HAND',
-        reason: 'OTHER',
-        notes: `Exchange out ${reference}`,
-        performedById: session.user.id,
-        direction: 'OUT',
-      });
-      outgoingCost = outgoingCost.plus(result.value);
-    }
-
-    // Money already moved at the counter (the difference was taken or handed over in this
-    // transaction), so the exchange entry settles to cash rather than raising a payable.
-    const { postExchange, postExchangeStock } = await import('@/modules/accounting/postings');
-    const { salesAccountForOrderType } = await import('@/modules/accounting/chart-of-accounts');
-    await postExchangeStock(tx, {
-      exchangeId: exchange.id,
-      reference,
-      storeId: order.storeId,
-      entryDate: new Date(),
-      returnedCost,
-      outgoingCost,
-      postedById: session.user.id,
-    });
-    await postExchange(tx, {
-      exchangeId: exchange.id,
-      reference,
-      orderNumber: order.orderNumber,
-      storeId: order.storeId,
-      entryDate: new Date(),
-      returnedValue,
-      newValue,
-      exchangeCharge: charge,
-      priceDifference,
-      revenueAccountCode: salesAccountForOrderType(order.orderType),
-      postedById: session.user.id,
-    });
-
-    await tx.exchange.update({ where: { id: exchange.id }, data: { status: 'COMPLETED', completedAt: new Date() } });
-
-    await recordAudit(tx, session, {
-      action: 'exchange.complete',
-      entityType: 'Exchange',
-      entityId: exchange.id,
-      storeId: order.storeId,
-      summary: `Exchange ${reference} completed — returned ${returnedValue.toFixed(2)}, new ${newValue.toFixed(
-        2,
-      )}, charge ${charge.toFixed(2)}, difference ${priceDifference.toFixed(2)}`,
-      metadata: {
-        priceDifference: priceDifference.toFixed(2),
-        returnedCost: returnedCost.toFixed(2),
-        outgoingCost: outgoingCost.toFixed(2),
-      },
-    });
-
-    return { exchangeId: exchange.id, reference, priceDifference, returnedValue, newValue, charge };
-  });
+export async function createExchange(_session: ActiveSession, _input: ExchangeInput): Promise<{ exchangeId: string; reference: string; priceDifference: Prisma.Decimal }> {
+  throw AppError.invalidTransition('Exchanges are normal orders. Use Create exchange order from the original order; legacy immediate exchanges are disabled.');
 }
 
-/** Mark a pending refund as paid (money actually disbursed). */
 export async function payRefund(session: ActiveSession, refundId: string) {
   return prisma.$transaction(async (tx) => {
+    const initial = await tx.refund.findUnique({ where: { id: refundId }, select: { orderId: true } });
+    if (!initial) throw AppError.notFound('Refund not found.');
+
+    // All refund writers serialise on the order. Re-read both records after acquiring the
+    // lock so two operators cannot both pay the same approved refund or use stale totals.
+    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${initial.orderId} FOR UPDATE`;
     const refund = await tx.refund.findUnique({ where: { id: refundId }, include: { order: true } });
     if (!refund) throw AppError.notFound('Refund not found.');
     if (refund.status === 'PAID') return { alreadyPaid: true };
     if (refund.status !== 'APPROVED' && refund.status !== 'PENDING') {
       throw AppError.invalidTransition(`A ${refund.status.toLowerCase()} refund cannot be paid.`);
     }
+
     await tx.refund.update({ where: { id: refundId }, data: { status: 'PAID', paidAt: new Date() } });
     await postRefund(tx, {
       refundId: refund.id,
@@ -682,17 +596,33 @@ export async function payRefund(session: ActiveSession, refundId: string) {
       storeId: refund.order.storeId,
       entryDate: new Date(),
       amount: refund.amount,
+      payableAmount: refund.payableAmount,
       method: refund.method,
       postedById: session.user.id,
       orderId: refund.orderId,
     });
+    const refundedTotal = roundMoney(refund.order.refundedTotal.plus(refund.amount));
     await tx.order.update({
       where: { id: refund.orderId },
       data: {
-        refundedTotal: roundMoney(refund.order.refundedTotal.plus(refund.amount)),
-        paymentStatus: 'PARTIALLY_REFUNDED',
+        refundedTotal,
+        paymentStatus: refundedTotal.greaterThanOrEqualTo(refund.order.paidTotal) ? 'REFUNDED' : 'PARTIALLY_REFUNDED',
       },
     });
+    if (refund.returnId) {
+      const record = await tx.return.findUnique({ where: { id: refund.returnId } });
+      if (!record || record.orderId !== refund.orderId) throw AppError.validation('The refund return does not belong to this order.');
+      const totalRefunded = roundMoney(record.refundTotal.plus(refund.amount));
+      const complete = totalRefunded.greaterThanOrEqualTo(record.refundableAmount) && record.refundableAmount.greaterThan(0);
+      await tx.return.update({
+        where: { id: record.id },
+        data: {
+          refundTotal: totalRefunded,
+          status: complete && ['INSPECTED', 'RECEIVED'].includes(record.status) ? 'COMPLETED' : record.status,
+          completedAt: complete && ['INSPECTED', 'RECEIVED'].includes(record.status) ? new Date() : record.completedAt,
+        },
+      });
+    }
     await recordAudit(tx, session, {
       action: 'return.refund_paid',
       entityType: 'Refund',

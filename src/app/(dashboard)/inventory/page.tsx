@@ -90,6 +90,7 @@ export default async function InventoryPage({
         quantityReserved: true,
         quantityInTransit: true,
         quantityDamaged: true,
+        quantityNonSellable: true,
         quantityAwaitingInspection: true,
         inventoryValue: true,
       },
@@ -177,8 +178,8 @@ export default async function InventoryPage({
           label="Stock value (WAC)"
           value={<Money value={totals._sum.inventoryValue ?? 0} />}
           hint={
-            Number(totals._sum.quantityDamaged ?? 0) > 0 || Number(totals._sum.quantityAwaitingInspection ?? 0) > 0
-              ? `${Number(totals._sum.quantityDamaged ?? 0)} damaged · ${Number(totals._sum.quantityAwaitingInspection ?? 0)} awaiting inspection`
+            Number(totals._sum.quantityDamaged ?? 0) > 0 || Number(totals._sum.quantityNonSellable ?? 0) > 0 || Number(totals._sum.quantityAwaitingInspection ?? 0) > 0
+              ? `${Number(totals._sum.quantityDamaged ?? 0)} damaged · ${Number(totals._sum.quantityNonSellable ?? 0)} non-sellable · ${Number(totals._sum.quantityAwaitingInspection ?? 0)} awaiting inspection`
               : 'Valued at weighted-average cost'
           }
           icon={AlertTriangle}
@@ -296,6 +297,7 @@ export default async function InventoryPage({
                 <TableHead className="text-right">Available</TableHead>
                 <TableHead className="text-right">Transit</TableHead>
                 <TableHead className="text-right">Damaged</TableHead>
+                <TableHead className="text-right">Non-sellable</TableHead>
                 <TableHead className="text-right">Avg cost</TableHead>
                 <TableHead className="text-right">Value</TableHead>
                 <TableHead>Updated</TableHead>
@@ -357,6 +359,9 @@ export default async function InventoryPage({
                     </TableCell>
                     <TableCell className="text-right text-muted-foreground">
                       {Number(balance.quantityDamaged) > 0 ? <Qty value={balance.quantityDamaged} /> : '—'}
+                    </TableCell>
+                    <TableCell className="text-right text-muted-foreground">
+                      {Number(balance.quantityNonSellable) > 0 ? <Qty value={balance.quantityNonSellable} /> : '—'}
                     </TableCell>
                     <TableCell className="text-right text-xs">
                       <Money value={balance.weightedAvgCost} muted />

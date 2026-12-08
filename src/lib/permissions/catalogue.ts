@@ -61,6 +61,7 @@ export const PERMISSIONS = {
   'orders.discount': { module: 'Orders', description: 'Apply order discounts' },
   'orders.update_status': { module: 'Orders', description: 'Advance order status through the workflow' },
   'orders.override_status': { module: 'Orders', description: 'Override status outside the normal workflow (audited)' },
+  'orders.line_item_status_override': { module: 'Orders', description: 'Override or resume quantity-level line-item statuses' },
   'orders.update_payment': { module: 'Orders', description: 'Record manual payments against orders' },
 
   // Courier
@@ -79,10 +80,14 @@ export const PERMISSIONS = {
   // Returns / exchanges / refunds
   'returns.view': { module: 'Returns', description: 'View returns, exchanges and refunds' },
   'returns.manage': { module: 'Returns', description: 'Create and process returns' },
+  'returns.initiate': { module: 'Returns', description: 'Initiate Return Processing for eligible delivered quantities' },
+  'returns.receive': { module: 'Returns', description: 'Receive physical returns and record stock disposition' },
   'returns.inspect': { module: 'Returns', description: 'Inspect returned items' },
   'returns.refund': { module: 'Returns', description: 'Approve and pay refunds' },
+  'refunds.record': { module: 'Returns', description: 'Record manual refunds within the refundable balance' },
   'returns.refund_exception': { module: 'Returns', description: 'Refund above the eligible amount (audited)' },
   'exchanges.manage': { module: 'Returns', description: 'Process exchanges' },
+  'exchanges.create': { module: 'Returns', description: 'Create an exchange order from an original order' },
 
   // Accounting
   'accounting.view': { module: 'Accounting', description: 'View the chart of accounts and journals' },

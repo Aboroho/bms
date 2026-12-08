@@ -47,7 +47,7 @@ export function buildSubmissionPayload(order: {
   grandTotal: Prisma.Decimal;
   items: Array<{ productName: string; variantName: string | null; quantity: Prisma.Decimal }>;
   customerNotes: string | null;
-  orderType: 'ONLINE' | 'IN_STORE' | 'PREORDER';
+  orderType: 'ONLINE' | 'IN_STORE' | 'PREORDER' | 'EXCHANGE';
 }): CreateOrderPayload {
   const addressParts = [order.shippingAddress, order.shippingArea, order.shippingCity, order.shippingDistrict].filter(
     (p): p is string => !!p && p.trim().length > 0,

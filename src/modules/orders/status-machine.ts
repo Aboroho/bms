@@ -11,6 +11,7 @@ import { AppError } from '@/lib/errors/app-error';
 
 export const ORDER_STATUSES = [
   'DRAFT',
+  'PENDING',
   'ON_HOLD',
   'CONFIRMED',
   'PENDING_DISPATCH',
@@ -23,7 +24,8 @@ export const ORDER_STATUSES = [
 ] as const satisfies readonly OrderStatus[];
 
 export const ORDER_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  DRAFT: ['ON_HOLD', 'CONFIRMED', 'CANCELLED'],
+  DRAFT: ['PENDING', 'ON_HOLD', 'CONFIRMED', 'CANCELLED'],
+  PENDING: ['ON_HOLD', 'CONFIRMED', 'CANCELLED'],
   ON_HOLD: ['CONFIRMED', 'CANCELLED'],
   CONFIRMED: ['PENDING_DISPATCH', 'DISPATCHED', 'CANCELLED'],
   PENDING_DISPATCH: ['DISPATCHED', 'CANCELLED'],
@@ -117,7 +119,7 @@ export function isDispatchable(order: {
   inventoryStatus: InventoryStatus;
   courierStatus: CourierStatusValue;
 }): boolean {
-  if (order.status === 'CANCELLED' || order.status === 'ON_HOLD' || order.status === 'DRAFT') return false;
+  if (order.status === 'CANCELLED' || order.status === 'ON_HOLD' || order.status === 'DRAFT' || order.status === 'PENDING') return false;
   if (order.inventoryStatus === 'NOT_ALLOCATED' || order.inventoryStatus === 'RELEASED') return false;
   return !['SUBMITTED', 'SUBMITTING', 'DELIVERED', 'CANCELLED', 'RETURNED'].includes(order.courierStatus);
 }

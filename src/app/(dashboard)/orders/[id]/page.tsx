@@ -14,6 +14,11 @@ import { hasPermission, assertStoreAccess, requirePermission } from '@/lib/auth/
 import { prisma } from '@/lib/db/prisma';
 import { formatStamp, formatDate } from '@/lib/formatting/date';
 import { nextOrderStatuses } from '@/modules/orders/status-machine';
+import { eligibleDeliveredQuantity } from '@/modules/orders/line-status-service';
+import { OrderReturnActions, type OrderReturnRecordView } from '@/components/returns/order-return-actions';
+import { LineReturnButton } from '@/components/returns/line-return-button';
+import { LineStatusManager } from '@/components/orders/line-status-manager';
+import type { ReturnableLine } from '@/components/returns/return-quantity-dialog';
 
 export const metadata: Metadata = { title: 'Order detail' };
 export const dynamic = 'force-dynamic';
@@ -25,7 +30,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const order = await prisma.order.findUnique({
     where: { id },
     include: {
-      items: { orderBy: { id: 'asc' } },
+      items: { orderBy: { id: 'asc' }, include: { statusPortions: { orderBy: { createdAt: 'asc' } } } },
+      itemStatusHistory: { orderBy: { createdAt: 'desc' }, take: 100, include: { actor: { select: { name: true } } } },
       store: true,
       customer: { select: { id: true, code: true, name: true, phone: true } },
       salesChannel: { select: { name: true } },
@@ -35,14 +41,55 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         include: { payment: { select: { reference: true, amount: true, receivedAt: true, source: true, paymentMethod: { select: { name: true } } } } },
       },
       journals: { select: { id: true, entryNumber: true, entryDate: true, source: true, description: true, status: true } },
-      returnRecords: { select: { id: true, reference: true, status: true, refundableAmount: true, createdAt: true } },
+      returnRecords: {
+        orderBy: { createdAt: 'desc' },
+        include: { items: { include: { orderItem: { select: { productName: true, sku: true } } } }, receipts: { select: { id: true, createdAt: true } }, refunds: { select: { amount: true, status: true } } },
+      },
       refunds: { select: { id: true, reference: true, amount: true, status: true, createdAt: true } },
       discounts: true,
+      referenceOrder: { select: { id: true, orderNumber: true } },
+      exchangeOrders: { select: { id: true, orderNumber: true, status: true }, orderBy: { createdAt: 'desc' } },
     },
   });
 
   if (!order) notFound();
   assertStoreAccess(session, order.storeId);
+
+  const stores = await prisma.store.findMany({
+    where: { isActive: true, ...(session.canAccessAllStores ? {} : { id: { in: session.accessibleStoreIds } }) },
+    select: { id: true, name: true },
+    orderBy: { name: 'asc' },
+  });
+  const returnableLines: ReturnableLine[] = order.items.map((item) => ({
+    orderItemId: item.id,
+    productName: item.productName,
+    sku: item.sku,
+    attributes: item.attributesSnapshot,
+    orderedQuantity: item.quantity.toFixed(3),
+    eligibleQuantity: eligibleDeliveredQuantity(item.statusPortions).toFixed(3),
+  })).filter((line) => Number(line.eligibleQuantity) > 0);
+  const orderReservedRefunded = order.refunds.reduce((total, refund) => total + (['APPROVED', 'PAID', 'PENDING'].includes(refund.status) ? Number(refund.amount) : 0), 0);
+  const returnRecords: OrderReturnRecordView[] = order.returnRecords.map((record) => ({
+    id: record.id,
+    reference: record.reference,
+    status: record.status,
+    reason: record.reason,
+    refundableAmount: record.refundableAmount.toFixed(2),
+    receivedRefundableAmount: record.items.reduce((total, item) => {
+      const quantity = Number(item.quantity);
+      return total + (quantity > 0 ? (Number(item.refundAmount) * Number(item.physicallyReceivedQuantity)) / quantity : 0);
+    }, 0).toFixed(2),
+    refundedAmount: record.refunds.reduce((total, refund) => total + (['APPROVED', 'PAID', 'PENDING'].includes(refund.status) ? Number(refund.amount) : 0), 0).toFixed(2),
+    hasReceivedItems: record.items.some((item) => item.physicallyReceivedQuantity.greaterThan(0)),
+    items: record.items.map((item) => ({
+      id: item.id,
+      productName: item.orderItem.productName,
+      sku: item.orderItem.sku,
+      quantity: item.quantity.toFixed(3),
+      physicallyReceivedQuantity: item.physicallyReceivedQuantity.toFixed(3),
+      outstandingQuantity: item.quantity.minus(item.physicallyReceivedQuantity).toFixed(3),
+    })),
+  }));
 
   const actionState: OrderActionState = {
     orderId: order.id,
@@ -53,9 +100,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     hasConsignment: !!order.consignment,
     consignmentState: order.consignment?.state ?? null,
     trackingCode: order.consignment?.trackingCode ?? null,
-    canConfirm: (order.status === 'DRAFT' || order.status === 'ON_HOLD') && hasPermission(session, 'orders.confirm'),
-    canCancel: !['CANCELLED', 'DELIVERED', 'RETURNED'].includes(order.status) && hasPermission(session, 'orders.cancel'),
-    canDeliver: ['DISPATCHED', 'PENDING_DISPATCH', 'CONFIRMED'].includes(order.status) && hasPermission(session, 'orders.update_status'),
+    canConfirm: (order.status === 'PENDING' || order.status === 'DRAFT' || order.status === 'ON_HOLD') && hasPermission(session, 'orders.confirm'),
+    canCancel: !['CANCELLED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNED'].includes(order.status) && hasPermission(session, 'orders.cancel'),
+    canDeliver: ['DISPATCHED', 'PENDING_DISPATCH', 'CONFIRMED', 'PARTIALLY_DELIVERED'].includes(order.status) && hasPermission(session, 'orders.update_status'),
+    canPartialDeliver: ['DISPATCHED', 'PARTIALLY_DELIVERED'].includes(order.status) && hasPermission(session, 'orders.update_status'),
+    deliverableLines: order.items.map((item) => ({ orderItemId: item.id, label: `${item.productName} · ${item.sku}`, outstandingQuantity: item.quantity.minus(item.deliveredQuantity).toFixed(3) })).filter((line) => Number(line.outstandingQuantity) > 0),
     canDispatch:
       ['CONFIRMED', 'PENDING_DISPATCH'].includes(order.status) &&
       ['RESERVED', 'PARTIALLY_RESERVED'].includes(order.inventoryStatus) &&
@@ -130,6 +179,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     <TableHead className="text-right">Discount</TableHead>
                     <TableHead className="text-right">Line total</TableHead>
                     <TableHead className="text-right">Delivered</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -156,6 +206,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                                 <Undo2 className="size-3" /> {Number(item.returnedQuantity)} returned
                               </Badge>
                             ) : null}
+                            <div className="mt-2 flex flex-wrap gap-1">
+                              {item.statusPortions.map((portion) => (
+                                <span key={portion.id} className="inline-flex items-center gap-1 rounded border bg-muted/40 px-1.5 py-0.5 text-2xs">
+                                  <span className="tabular">{portion.quantity.toFixed(3)}</span>
+                                  <StatusBadge status={portion.status} />
+                                  <span className="text-muted-foreground">{portion.statusSource === 'MANUAL' ? 'Manual' : 'Inherited'}</span>
+                                  {portion.disposition ? <StatusBadge status={portion.disposition} /> : null}
+                                </span>
+                              ))}
+                            </div>
                           </div>
                         </div>
                       </TableCell>
@@ -188,10 +248,99 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                       <TableCell className="text-right">
                         <Qty value={item.deliveredQuantity} muted={Number(item.deliveredQuantity) === 0} />
                       </TableCell>
+                      <TableCell className="text-right">
+                        <div className="flex flex-col items-end gap-1">
+                          {hasPermission(session, 'returns.initiate') && eligibleDeliveredQuantity(item.statusPortions).greaterThan(0) ? (
+                            <LineReturnButton
+                              orderId={order.id}
+                              line={{
+                                orderItemId: item.id,
+                                productName: item.productName,
+                                sku: item.sku,
+                                attributes: item.attributesSnapshot,
+                                orderedQuantity: item.quantity.toFixed(3),
+                                eligibleQuantity: eligibleDeliveredQuantity(item.statusPortions).toFixed(3),
+                              }}
+                            />
+                          ) : null}
+                          {hasPermission(session, 'orders.line_item_status_override') ? (
+                            <LineStatusManager
+                              orderId={order.id}
+                              portions={item.statusPortions.map((portion) => ({
+                                id: portion.id,
+                                quantity: portion.quantity.toFixed(3),
+                                status: portion.status,
+                                statusSource: portion.statusSource,
+                                disposition: portion.disposition,
+                                returnId: portion.returnId,
+                              }))}
+                            />
+                          ) : null}
+                        </div>
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Returns, exchanges & refunds</CardTitle>
+              <CardDescription>Quantity-level operations remain linked to this original order.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="mb-3 flex justify-end">
+                {hasPermission(session, 'orders.create') && hasPermission(session, 'returns.initiate') && returnableLines.length > 0 && ['DELIVERED', 'PARTIALLY_DELIVERED'].includes(order.status) ? (
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={`/orders/new?exchangeFrom=${order.id}`}>
+                      <Undo2 className="size-4" /> Create exchange order
+                    </Link>
+                  </Button>
+                ) : null}
+              </div>
+              <OrderReturnActions
+                orderId={order.id}
+                orderStatus={order.status}
+                lines={returnableLines}
+                records={returnRecords}
+                stores={stores}
+                defaultStoreId={order.storeId}
+                canInitiate={hasPermission(session, 'returns.initiate')}
+                canReceive={hasPermission(session, 'returns.receive')}
+                canRefund={hasPermission(session, 'returns.refund')}
+                canRefundException={hasPermission(session, 'returns.refund_exception')}
+                paidTotal={Number(order.paidTotal)}
+                orderRefundedTotal={orderReservedRefunded}
+              />
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Quantity status history</CardTitle>
+              <CardDescription>Inherited transitions and manual overrides for each quantity portion.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {order.itemStatusHistory.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No quantity-level transitions recorded yet.</p>
+              ) : (
+                <ol className="space-y-3">
+                  {order.itemStatusHistory.map((entry) => (
+                    <li key={entry.id.toString()} className="border-l-2 border-border pl-3 text-sm">
+                        <p>
+                          <span className="font-medium tabular">{entry.quantity.toFixed(3)} unit(s)</span>{' '}
+                          {entry.fromStatus ? <span className="text-muted-foreground">{entry.fromStatus.replaceAll('_', ' ').toLowerCase()} → </span> : null}
+                          <StatusBadge status={entry.toStatus} />
+                          <Badge variant={entry.source === 'MANUAL' ? 'warning' : 'muted'} className="ml-1">{entry.source === 'MANUAL' ? 'Manual' : 'Inherited'}</Badge>
+                        </p>
+                        {entry.reason ? <p className="text-xs text-muted-foreground">{entry.reason}</p> : null}
+                        <p className="text-2xs text-muted-foreground">{formatStamp(entry.createdAt)} · {entry.actor?.name ?? 'System'}</p>
+                    </li>
+                  ))}
+                </ol>
+              )}
             </CardContent>
           </Card>
 
@@ -286,6 +435,20 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               <Row label="Order status">
                 <StatusBadge status={order.status} />
               </Row>
+              {order.referenceOrder ? (
+                <Row label="Reference order">
+                  <Link href={`/orders/${order.referenceOrder.id}`} className="font-medium text-primary hover:underline">{order.referenceOrder.orderNumber}</Link>
+                </Row>
+              ) : null}
+              {order.exchangeOrders.length > 0 ? (
+                <Row label="Exchange orders">
+                  <span className="flex flex-wrap justify-end gap-1">
+                    {order.exchangeOrders.map((exchangeOrder) => (
+                      <Link key={exchangeOrder.id} href={`/orders/${exchangeOrder.id}`} className="text-primary hover:underline">{exchangeOrder.orderNumber}</Link>
+                    ))}
+                  </span>
+                </Row>
+              ) : null}
               <Row label="Payment">
                 <StatusBadge status={order.paymentStatus} />
               </Row>
@@ -320,6 +483,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                   <Money value={order.grandTotal} />
                 </span>
               </Row>
+              {(order.orderType === 'ONLINE' || order.orderType === 'EXCHANGE') ? (
+                <>
+                  <Row label="Expected COD">
+                    <Money value={order.expectedCod} />
+                  </Row>
+                  <Row label="Actual COD collected">
+                    <Money value={order.actualCodCollected} muted={Number(order.actualCodCollected) === 0} />
+                  </Row>
+                </>
+              ) : null}
               <Row label="Paid">
                 <Money value={order.paidTotal} />
               </Row>
@@ -459,48 +632,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                       </p>
                     </div>
                     <Money value={allocation.amount} />
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          ) : null}
-
-          {order.returnRecords.length > 0 || order.refunds.length > 0 ? (
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-1.5">
-                  <Undo2 className="size-4" /> Returns & refunds
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2 text-sm">
-                {order.returnRecords.map((record) => (
-                  <div key={record.id} className="flex items-center justify-between gap-2">
-                    <div>
-                      <Link href={`/returns/${record.id}`} className="font-medium text-primary hover:underline">
-                        {record.reference}
-                      </Link>
-                      <p className="text-2xs text-muted-foreground">{formatDate(record.createdAt)}</p>
-                    </div>
-                    <div className="text-right">
-                      <StatusBadge status={record.status} />
-                      <p className="mt-0.5 text-2xs text-muted-foreground">
-                        <Money value={record.refundableAmount} muted />
-                      </p>
-                    </div>
-                  </div>
-                ))}
-                {order.refunds.map((refund) => (
-                  <div key={refund.id} className="flex items-center justify-between gap-2">
-                    <div>
-                      <p className="font-medium">{refund.reference}</p>
-                      <p className="text-2xs text-muted-foreground">Refund · {formatDate(refund.createdAt)}</p>
-                    </div>
-                    <div className="text-right">
-                      <StatusBadge status={refund.status} />
-                      <p className="mt-0.5 text-2xs">
-                        <Money value={refund.amount} />
-                      </p>
-                    </div>
                   </div>
                 ))}
               </CardContent>

@@ -2,20 +2,24 @@
 
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { requirePermission, hasPermission } from '@/lib/auth/context';
+import { requirePermission, hasPermission, assertStoreAccess } from '@/lib/auth/context';
+import type { ActiveSession } from '@/lib/auth/session';
 import { AppError } from '@/lib/errors/app-error';
 import { runAction, actionOk, actionFail, type ActionResult } from '@/lib/http/action-result';
 import {
   createOrder,
   confirmOrder,
   markDelivered,
+  markOrderPartiallyDelivered,
   cancelOrder,
   updateOrderStatus,
   dispatchOrder,
+  createExchangeOrder,
   type CreateOrderInput,
 } from '@/modules/orders/order-service';
 import { submitOrder, cancelConsignment } from '@/modules/courier/courier-service';
 import { prisma } from '@/lib/db/prisma';
+import { setLineItemQuantityStatus } from '@/modules/orders/line-status-service';
 
 /**
  * Order server actions.
@@ -49,7 +53,7 @@ const quantityString = z.union([z.string(), z.number()]).transform((value, ctx) 
 
 export const orderFormSchema = z.object({
   storeId: z.string().min(1, 'Select a store'),
-  orderType: z.enum(['ONLINE', 'IN_STORE', 'PREORDER']),
+  orderType: z.enum(['ONLINE', 'IN_STORE', 'PREORDER', 'EXCHANGE']),
   salesChannelId: z.string().optional().nullable(),
   customerId: z.string().optional().nullable(),
   customerName: z.string().trim().min(2, 'Enter the customer name').max(160),
@@ -80,15 +84,23 @@ export const orderFormSchema = z.object({
   deliveryCharge: moneyString.default('0'),
   internalNotes: z.string().trim().max(2000).optional().nullable(),
   customerNotes: z.string().trim().max(2000).optional().nullable(),
-  confirmImmediately: z.coerce.boolean().optional().default(true),
+  confirmImmediately: z.coerce.boolean().optional().default(false),
+  saveAsDraft: z.coerce.boolean().optional().default(false),
 });
 
 export type OrderFormValues = z.input<typeof orderFormSchema>;
+
+async function assertOrderAccess(session: ActiveSession, orderId: string) {
+  const order = await prisma.order.findUnique({ where: { id: orderId }, select: { storeId: true } });
+  if (!order) throw AppError.notFound('Order not found.');
+  assertStoreAccess(session, order.storeId);
+}
 
 export async function createOrderAction(raw: unknown): Promise<ActionResult<{ orderId: string; orderNumber: string; onHold: boolean }>> {
   return runAction(async () => {
     const session = await requirePermission('orders.create');
     const input = orderFormSchema.parse(raw);
+    if (input.orderType === 'EXCHANGE') throw AppError.validation('Use the exchange-order workflow for exchange sales.');
 
     if (!session.canAccessAllStores && !session.accessibleStoreIds.includes(input.storeId)) {
       throw AppError.forbidden('You do not have access to that store.');
@@ -103,6 +115,7 @@ export async function createOrderAction(raw: unknown): Promise<ActionResult<{ or
     const payload: CreateOrderInput = {
       storeId: input.storeId,
       orderType: input.orderType,
+      status: input.saveAsDraft ? 'DRAFT' : 'PENDING',
       salesChannelId: input.salesChannelId || null,
       customerId: input.customerId || null,
       customerName: input.customerName,
@@ -115,7 +128,7 @@ export async function createOrderAction(raw: unknown): Promise<ActionResult<{ or
       shippingPostcode: input.shippingPostcode || null,
       // Product pricing fields are resolved server-side from the catalogue inside
       // createOrder(); the client only supplies variant + quantity (+ manual price).
-      lines: input.items.map((item) => ({ variantId: item.variantId, quantity: item.quantity })),
+      lines: input.items.map((item) => ({ variantId: item.variantId, quantity: item.quantity, manualUnitPrice: item.manualUnitPrice ?? null })),
       discount:
         input.discountType !== 'NONE' && input.discountValue
           ? { type: input.discountType, value: input.discountValue, reason: input.discountReason ?? undefined }
@@ -141,7 +154,72 @@ export async function createOrderAction(raw: unknown): Promise<ActionResult<{ or
         ? `Order ${order.orderNumber} created but placed ON HOLD — stock was not available for every line.`
         : input.confirmImmediately
           ? `Order ${order.orderNumber} created and confirmed.`
-          : `Draft order ${order.orderNumber} created.`,
+          : input.saveAsDraft
+            ? `Order ${order.orderNumber} saved as draft.`
+            : `Order ${order.orderNumber} created in Pending. Confirm it when ready to reserve stock.`,
+    );
+  });
+}
+
+const exchangeOrderFormSchema = orderFormSchema.extend({
+  requestKey: z.string().min(8).max(80),
+  originalOrderId: z.string().min(1),
+  reason: z.string().trim().min(5, 'Explain why the customer is exchanging the item').max(400),
+  returnedItems: z.array(z.object({ orderItemId: z.string().min(1), quantity: quantityString })).min(1, 'Select at least one original quantity'),
+});
+
+export async function createExchangeOrderAction(raw: unknown): Promise<ActionResult<{ orderId: string; orderNumber: string; onHold: boolean }>> {
+  return runAction(async () => {
+    const session = await requirePermission('orders.create');
+    if (!hasPermission(session, 'returns.initiate')) throw AppError.forbidden('Your role cannot initiate an exchange return.');
+    const input = exchangeOrderFormSchema.parse(raw);
+    const original = await prisma.order.findUnique({ where: { id: input.originalOrderId }, select: { storeId: true } });
+    if (!original) throw AppError.notFound('Original order not found.');
+    if (!session.canAccessAllStores && !session.accessibleStoreIds.includes(original.storeId)) throw AppError.forbidden('You do not have access to the original order store.');
+    if (!session.canAccessAllStores && !session.accessibleStoreIds.includes(input.storeId)) throw AppError.forbidden('You do not have access to that store.');
+    if (input.discountType !== 'NONE' && !hasPermission(session, 'orders.discount')) throw AppError.forbidden('Your role cannot apply order discounts.');
+    if (input.discountType !== 'NONE' && input.discountValue && !input.discountReason && Number(input.discountValue) > 0) {
+      throw AppError.validation('A reason is required when applying a discount.');
+    }
+
+    const order = await createExchangeOrder(session, {
+      requestKey: input.requestKey,
+      originalOrderId: input.originalOrderId,
+      reason: input.reason,
+      returnedItems: input.returnedItems,
+      storeId: input.storeId,
+      orderType: 'EXCHANGE',
+      status: input.saveAsDraft ? 'DRAFT' : 'PENDING',
+      salesChannelId: input.salesChannelId || null,
+      customerId: input.customerId || null,
+      customerName: input.customerName,
+      customerPhone: input.customerPhone,
+      customerEmail: input.customerEmail || null,
+      shippingAddress: input.shippingAddress || null,
+      shippingArea: input.shippingArea || null,
+      shippingCity: input.shippingCity || null,
+      shippingDistrict: input.shippingDistrict || null,
+      shippingPostcode: input.shippingPostcode || null,
+      lines: input.items.map((item) => ({ variantId: item.variantId, quantity: item.quantity, manualUnitPrice: item.manualUnitPrice ?? null })),
+      discount: input.discountType !== 'NONE' && input.discountValue ? { type: input.discountType, value: input.discountValue, reason: input.discountReason ?? undefined } : null,
+      deliveryCharge: input.deliveryCharge ?? '0',
+      internalNotes: input.internalNotes || null,
+      customerNotes: input.customerNotes || null,
+    });
+    let onHold = false;
+    if (input.confirmImmediately) onHold = (await confirmOrder(session, order.orderId)).onHold;
+    revalidatePath('/orders');
+    revalidatePath(`/orders/${input.originalOrderId}`);
+    revalidatePath(`/orders/${order.orderId}`);
+    return actionOk(
+      { orderId: order.orderId, orderNumber: order.orderNumber, onHold },
+      onHold
+        ? `Exchange ${order.orderNumber} created and placed On Hold.`
+        : input.confirmImmediately
+          ? `Exchange order ${order.orderNumber} created and confirmed.`
+          : input.saveAsDraft
+            ? `Exchange order ${order.orderNumber} saved as draft.`
+            : `Exchange order ${order.orderNumber} created in Pending.`,
     );
   });
 }
@@ -149,6 +227,7 @@ export async function createOrderAction(raw: unknown): Promise<ActionResult<{ or
 export async function confirmOrderAction(orderId: string): Promise<ActionResult<{ onHold: boolean; status: string }>> {
   return runAction(async () => {
     const session = await requirePermission('orders.confirm');
+    await assertOrderAccess(session, orderId);
     const result = await confirmOrder(session, orderId);
     revalidatePath('/orders');
     revalidatePath(`/orders/${orderId}`);
@@ -165,6 +244,7 @@ export async function confirmOrderAction(orderId: string): Promise<ActionResult<
 export async function cancelOrderAction(orderId: string, reason: string): Promise<ActionResult> {
   return runAction(async () => {
     const session = await requirePermission('orders.cancel');
+    await assertOrderAccess(session, orderId);
     await cancelOrder(session, orderId, reason);
     revalidatePath('/orders');
     revalidatePath(`/orders/${orderId}`);
@@ -175,6 +255,7 @@ export async function cancelOrderAction(orderId: string, reason: string): Promis
 export async function markDeliveredAction(orderId: string, deliveredAt?: string): Promise<ActionResult> {
   return runAction(async () => {
     const session = await requirePermission('orders.update_status');
+    await assertOrderAccess(session, orderId);
     const when = deliveredAt ? new Date(deliveredAt) : undefined;
     if (when && Number.isNaN(when.getTime())) throw AppError.validation('Invalid delivery date.');
     await markDelivered(session, orderId, { deliveredAt: when, actorId: session.user.id });
@@ -182,6 +263,23 @@ export async function markDeliveredAction(orderId: string, deliveredAt?: string)
     revalidatePath(`/orders/${orderId}`);
     revalidatePath('/dashboard');
     return actionOk(undefined, 'Delivery recorded — sales, COGS and courier receivable posted.');
+  });
+}
+
+export async function markPartiallyDeliveredAction(raw: unknown): Promise<ActionResult> {
+  return runAction(async () => {
+    const session = await requirePermission('orders.update_status');
+    const input = z.object({
+      orderId: z.string().min(1),
+      reason: z.string().trim().max(400).optional(),
+      items: z.array(z.object({ orderItemId: z.string().min(1), quantity: quantityString })).min(1, 'Enter at least one delivered quantity'),
+    }).parse(raw);
+    await assertOrderAccess(session, input.orderId);
+    await markOrderPartiallyDelivered(session, input.orderId, input.items, { reason: input.reason });
+    revalidatePath('/orders');
+    revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/dashboard');
+    return actionOk(undefined, 'Partial delivery recorded. Remaining quantities are still awaiting delivery.');
   });
 }
 
@@ -197,6 +295,7 @@ export async function updateOrderStatusAction(input: {
     if (input.override && !hasPermission(session, 'orders.override_status')) {
       throw AppError.forbidden('Your role cannot override order statuses.');
     }
+    await assertOrderAccess(session, input.orderId);
     await updateOrderStatus(session, input);
     revalidatePath(`/orders/${input.orderId}`);
     revalidatePath('/orders');
@@ -204,10 +303,30 @@ export async function updateOrderStatusAction(input: {
   });
 }
 
+export async function setLineItemQuantityStatusAction(raw: unknown): Promise<ActionResult> {
+  return runAction(async () => {
+    const session = await requirePermission('orders.line_item_status_override');
+    const input = z.object({
+      orderId: z.string().min(1),
+      portionId: z.string().min(1),
+      quantity: quantityString,
+      status: z.enum(['DRAFT', 'PENDING', 'ON_HOLD', 'CONFIRMED', 'PENDING_DISPATCH', 'DISPATCHED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'CANCELLED']).optional(),
+      resumeInherited: z.boolean().optional(),
+      reason: z.string().trim().min(5).max(400),
+    }).parse(raw);
+    await assertOrderAccess(session, input.orderId);
+    await setLineItemQuantityStatus(session, input);
+    revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/orders');
+    return actionOk(undefined, input.resumeInherited ? 'Quantity is following the order status again.' : 'Quantity-level status override recorded.');
+  });
+}
+
 /** Create the Steadfast consignment and move stock into courier custody. */
 export async function submitToCourierAction(orderId: string): Promise<ActionResult<{ trackingCode: string | null }>> {
   return runAction(async () => {
     const session = await requirePermission('courier.submit');
+    await assertOrderAccess(session, orderId);
     const result = await submitOrder(session, orderId);
     revalidatePath('/orders');
     revalidatePath('/courier');
@@ -223,6 +342,7 @@ export async function submitToCourierAction(orderId: string): Promise<ActionResu
 export async function cancelConsignmentAction(orderId: string, reason: string): Promise<ActionResult> {
   return runAction(async () => {
     const session = await requirePermission('courier.cancel');
+    await assertOrderAccess(session, orderId);
     await cancelConsignment(session, orderId, reason);
     revalidatePath('/orders');
     revalidatePath('/courier');
@@ -235,6 +355,7 @@ export async function cancelConsignmentAction(orderId: string, reason: string): 
 export async function dispatchInHouseAction(orderId: string): Promise<ActionResult> {
   return runAction(async () => {
     const session = await requirePermission('orders.update_status');
+    await assertOrderAccess(session, orderId);
     const order = await prisma.order.findUnique({ where: { id: orderId }, select: { consignment: { select: { id: true } } } });
     if (order?.consignment) throw AppError.conflict('This order already has a courier consignment.');
     await prisma.$transaction(async (tx) => {
@@ -247,7 +368,7 @@ export async function dispatchInHouseAction(orderId: string): Promise<ActionResu
           providerStatus: 'In-house delivery',
         },
       });
-      await dispatchOrder(session, orderId, consignment.id);
+      await dispatchOrder(session, orderId, consignment.id, tx);
     });
     revalidatePath('/orders');
     revalidatePath(`/orders/${orderId}`);

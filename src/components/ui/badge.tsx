@@ -42,7 +42,11 @@ const STATUS_TONES: Record<string, VariantProps<typeof badgeVariants>['variant']
   DELIVERED: 'success',
   PARTIALLY_DELIVERED: 'success',
   RETURN_REQUESTED: 'warning',
+  RETURN_PROCESSING: 'warning',
   RETURNED: 'secondary',
+  DAMAGED: 'destructive',
+  NON_SELLABLE: 'muted',
+  SELLABLE: 'success',
   CANCELLED: 'destructive',
   // courier
   NOT_SUBMITTED: 'muted',

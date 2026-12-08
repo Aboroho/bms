@@ -1,6 +1,6 @@
 import 'server-only';
 import { Prisma } from '@prisma/client';
-import { prisma } from '@/lib/db/prisma';
+import { prisma, type TxClient } from '@/lib/db/prisma';
 import { Decimal, roundMoney } from '@/lib/formatting/money';
 import { AppError } from '@/lib/errors/app-error';
 import { logger } from '@/lib/logging/logger';
@@ -74,27 +74,42 @@ export function extractPaymentLines(detail: Record<string, unknown>): ProviderLi
 /** Resolve a provider line to one of our orders, without guessing. */
 async function matchOrder(line: ProviderLine): Promise<{ orderId: string | null; consignmentId: string | null; reason: string }> {
   if (line.trackingCode) {
-    const consignment = await prisma.courierConsignment.findFirst({
+    const matches = await prisma.courierConsignment.findMany({
       where: { trackingCode: line.trackingCode },
       select: { orderId: true, id: true },
+      take: 2,
     });
-    if (consignment) return { orderId: consignment.orderId, consignmentId: consignment.id, reason: 'matched by tracking code' };
+    if (matches.length > 1) return { orderId: null, consignmentId: null, reason: 'ambiguous tracking code' };
+    if (matches[0]) return { orderId: matches[0].orderId, consignmentId: matches[0].id, reason: 'matched by tracking code' };
   }
   if (line.consignmentId) {
-    const consignment = await prisma.courierConsignment.findFirst({
+    const matches = await prisma.courierConsignment.findMany({
       where: { consignmentId: String(line.consignmentId) },
       select: { orderId: true, id: true },
+      take: 2,
     });
-    if (consignment) return { orderId: consignment.orderId, consignmentId: consignment.id, reason: 'matched by consignment id' };
+    if (matches.length > 1) return { orderId: null, consignmentId: null, reason: 'ambiguous consignment id' };
+    if (matches[0]) return { orderId: matches[0].orderId, consignmentId: matches[0].id, reason: 'matched by consignment id' };
   }
   if (line.invoice) {
-    const order = await prisma.order.findFirst({
+    const orders = await prisma.order.findMany({
       where: { orderNumber: line.invoice },
       select: { id: true, consignment: { select: { id: true } } },
+      take: 2,
     });
-    if (order) return { orderId: order.id, consignmentId: order.consignment?.id ?? null, reason: 'matched by invoice/order number' };
+    if (orders.length > 1) return { orderId: null, consignmentId: null, reason: 'ambiguous invoice/order number' };
+    if (orders[0]) return { orderId: orders[0].id, consignmentId: orders[0].consignment?.id ?? null, reason: 'matched by invoice/order number' };
   }
   return { orderId: null, consignmentId: null, reason: 'no matching order found' };
+}
+
+/** Actual COD is cumulative across provider lines, not merely the latest settlement. */
+async function reportedCodTotal(tx: Pick<TxClient, 'courierPaymentOrder'>, orderId: string) {
+  const total = await tx.courierPaymentOrder.aggregate({
+    where: { matchedOrderId: orderId },
+    _sum: { collectedAmount: true },
+  });
+  return roundMoney(total._sum.collectedAmount ?? 0);
 }
 
 export interface SyncPaymentsResult {
@@ -148,6 +163,18 @@ export async function syncCourierPayments(
       });
       if (existing) {
         result.skippedExisting++;
+        const matchedLines = await prisma.courierPaymentOrder.findMany({ where: { courierPaymentId: existing.id, matchedOrderId: { not: null } } });
+        for (const matched of matchedLines) {
+          if (!matched.matchedOrderId) continue;
+          const order = await prisma.order.findUnique({ where: { id: matched.matchedOrderId }, select: { paymentStatus: true } });
+          await prisma.order.update({
+            where: { id: matched.matchedOrderId },
+            data: {
+              actualCodCollected: await reportedCodTotal(prisma, matched.matchedOrderId),
+              ...(existing.status === 'RECONCILED' || !order || ['REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED', 'COD_COLLECTED_UNSETTLED', 'COD_SETTLED'].includes(order.paymentStatus) ? {} : { paymentStatus: 'COD_COLLECTED_UNSETTLED' as const }),
+            },
+          });
+        }
         continue;
       }
 
@@ -221,6 +248,16 @@ export async function syncCourierPayments(
               matchNotes: match.reason,
             },
           });
+          if (match.orderId) {
+            const order = await tx.order.findUnique({ where: { id: match.orderId }, select: { paymentStatus: true } });
+            await tx.order.update({
+              where: { id: match.orderId },
+              data: {
+                actualCodCollected: await reportedCodTotal(tx, match.orderId),
+                ...(order && !['REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED', 'COD_COLLECTED_UNSETTLED', 'COD_SETTLED'].includes(order.paymentStatus) ? { paymentStatus: 'COD_COLLECTED_UNSETTLED' as const } : {}),
+              },
+            });
+          }
         }
 
         await tx.courierPayment.update({
@@ -273,7 +310,7 @@ export async function syncCourierPayments(
  * payment returns without doing anything.
  */
 export async function reconcileCourierPayment(session: ActiveSession, courierPaymentId: string) {
-  const payment = await prisma.courierPayment.findUnique({
+  let payment = await prisma.courierPayment.findUnique({
     where: { id: courierPaymentId },
     include: { orders: true, payment: true },
   });
@@ -290,6 +327,9 @@ export async function reconcileCourierPayment(session: ActiveSession, courierPay
   }
 
   const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM courier_payments WHERE id = ${courierPaymentId} FOR UPDATE`;
+    payment = await tx.courierPayment.findUniqueOrThrow({ where: { id: courierPaymentId }, include: { orders: true, payment: true } });
+    if (payment.status === 'RECONCILED' && payment.paymentId) return { alreadyReconciled: true, paymentId: payment.paymentId };
     // 1. Cash receipt
     const receipt = await tx.payment.upsert({
       where: { source_providerPaymentId: { source: 'COURIER_COD', providerPaymentId: payment.providerPaymentId } },
@@ -328,15 +368,14 @@ export async function reconcileCourierPayment(session: ActiveSession, courierPay
 
       const order = await tx.order.findUnique({ where: { id: line.matchedOrderId } });
       if (order) {
-        const alreadyPaid = roundMoney(order.paidTotal);
-        const newPaid = roundMoney(alreadyPaid.plus(gross));
+        const allocationTotal = await tx.paymentAllocation.aggregate({ where: { orderId: order.id }, _sum: { amount: true } });
+        const newPaid = roundMoney(allocationTotal._sum.amount ?? 0);
         await tx.order.update({
           where: { id: order.id },
           data: {
             paidTotal: newPaid,
-            courierStatus: order.courierStatus === 'DELIVERED' ? order.courierStatus : order.courierStatus,
-            paymentStatus:
-              order.paymentStatus === 'COD_COLLECTED_UNSETTLED' ? 'COD_SETTLED' : order.paymentStatus === 'REFUNDED' ? 'REFUNDED' : 'COD_SETTLED',
+            actualCodCollected: await reportedCodTotal(tx, order.id),
+            paymentStatus: ['REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(order.paymentStatus) ? order.paymentStatus : 'COD_SETTLED',
             codCharge: roundMoney(line.codCharge),
           },
         });
@@ -345,7 +384,7 @@ export async function reconcileCourierPayment(session: ActiveSession, courierPay
             orderId: order.id,
             dimension: 'payment',
             fromStatus: order.paymentStatus,
-            toStatus: 'COD_SETTLED',
+            toStatus: ['REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(order.paymentStatus) ? order.paymentStatus : 'COD_SETTLED',
             reason: `COD settled in courier payment ${payment.providerPaymentId}`,
           },
         });
@@ -395,7 +434,7 @@ export async function reconcileCourierPayment(session: ActiveSession, courierPay
     return { alreadyReconciled: false, paymentId: receipt.id, allocated, unallocated };
   });
 
-  logger.info('payments.reconciled', { courierPaymentId, allocated: result.allocated?.toFixed(2) });
+  logger.info('payments.reconciled', { courierPaymentId, allocated: 'allocated' in result ? result.allocated?.toFixed(2) : undefined });
   return result;
 }
 
@@ -408,15 +447,20 @@ export async function matchPaymentLine(
   input: { courierPaymentOrderId: string; orderId: string; note?: string },
 ) {
   return prisma.$transaction(async (tx) => {
-    const line = await tx.courierPaymentOrder.findUnique({
+    const initial = await tx.courierPaymentOrder.findUnique({
+      where: { id: input.courierPaymentOrderId },
+      select: { courierPaymentId: true },
+    });
+    if (!initial) throw AppError.notFound('Payment line not found.');
+    await tx.$queryRaw`SELECT id FROM courier_payments WHERE id = ${initial.courierPaymentId} FOR UPDATE`;
+    const line = await tx.courierPaymentOrder.findUniqueOrThrow({
       where: { id: input.courierPaymentOrderId },
       include: { courierPayment: true },
     });
-    if (!line) throw AppError.notFound('Payment line not found.');
     if (line.courierPayment.status === 'RECONCILED') {
       throw AppError.conflict('This payment is already reconciled. Reverse it before changing matches.');
     }
-    const order = await tx.order.findUnique({ where: { id: input.orderId }, include: { consignment: true } });
+    const order = await tx.order.findUnique({ where: { id: input.orderId }, select: { id: true, orderNumber: true, paymentStatus: true, consignment: { select: { id: true, trackingCode: true, consignmentId: true } } } });
     if (!order) throw AppError.notFound('Order not found.');
 
     // Guard against double-settling the same order in one payment
@@ -425,6 +469,12 @@ export async function matchPaymentLine(
     });
     if (duplicate) throw AppError.conflict('This order is already matched to another line in the same payment.');
 
+    if (line.trackingCode && order.consignment?.trackingCode && line.trackingCode !== order.consignment.trackingCode) {
+      throw AppError.conflict('The selected order has a different courier tracking code.');
+    }
+    if (line.consignmentId && order.consignment?.consignmentId && String(line.consignmentId) !== order.consignment.consignmentId) {
+      throw AppError.conflict('The selected order has a different courier consignment id.');
+    }
     await tx.courierPaymentOrder.update({
       where: { id: line.id },
       data: {
@@ -433,6 +483,24 @@ export async function matchPaymentLine(
         consignmentId: order.consignment?.id ?? line.consignmentId,
         matchStatus: 'MANUAL',
         matchNotes: input.note ?? `Manually matched by ${session.user.email}`,
+      },
+    });
+    if (line.matchedOrderId && line.matchedOrderId !== order.id) {
+      const previous = await tx.order.findUnique({ where: { id: line.matchedOrderId }, select: { paymentStatus: true } });
+      const previousCod = await reportedCodTotal(tx, line.matchedOrderId);
+      await tx.order.update({
+        where: { id: line.matchedOrderId },
+        data: {
+          actualCodCollected: previousCod,
+          ...(previousCod.isZero() && previous?.paymentStatus === 'COD_COLLECTED_UNSETTLED' ? { paymentStatus: 'COD_PENDING' as const } : {}),
+        },
+      });
+    }
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        actualCodCollected: await reportedCodTotal(tx, order.id),
+        ...(order && !['REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED', 'COD_COLLECTED_UNSETTLED', 'COD_SETTLED'].includes(order.paymentStatus) ? { paymentStatus: 'COD_COLLECTED_UNSETTLED' as const } : {}),
       },
     });
 
@@ -527,6 +595,16 @@ export async function fetchCourierPaymentById(session: ActiveSession, providerPa
           matchNotes: match.reason,
         },
       });
+      if (match.orderId) {
+        const order = await tx.order.findUnique({ where: { id: match.orderId }, select: { paymentStatus: true } });
+        await tx.order.update({
+          where: { id: match.orderId },
+          data: {
+            actualCodCollected: await reportedCodTotal(tx, match.orderId),
+            ...(order && !['REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED', 'COD_COLLECTED_UNSETTLED', 'COD_SETTLED'].includes(order.paymentStatus) ? { paymentStatus: 'COD_COLLECTED_UNSETTLED' as const } : {}),
+          },
+        });
+      }
     }
     await tx.courierPayment.update({
       where: { id: courierPayment.id },

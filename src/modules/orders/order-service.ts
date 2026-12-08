@@ -10,6 +10,7 @@ import { notify, notifyRole } from '@/lib/utilities/notifications';
 import type { ActiveSession } from '@/lib/auth/session';
 import {
   dispatchReservedStock,
+  releaseHeldOnDelivery,
   releaseReservation,
   reserveForOrderLine,
   withDeadlockRetry,
@@ -17,6 +18,16 @@ import {
 import { postDeliveryRecognition } from '@/modules/accounting/postings';
 import { getSetting } from '@/lib/settings/settings-service';
 import { priceOrder } from './order-pricing';
+import {
+  assertReturnEligibleOrder,
+  eligibleDeliveredQuantity,
+  ensureLineStatusPortions,
+  lineStatusForOrder,
+  markQuantityDelivered,
+  moveDeliveredQuantityToReturnProcessing,
+  restoreExchangeReturnPortions,
+  syncInheritedLineStatuses,
+} from './line-status-service';
 import {
   assertTransition,
   isDispatchable,
@@ -29,15 +40,15 @@ import {
  *
  * Lifecycle implemented by this module:
  *
- *   create (DRAFT)
+ *   create (PENDING; legacy DRAFT remains supported)
  *      └─ confirm → reserve stock for every line
  *             ├─ all reserved          → CONFIRMED      (dispatchable)
  *             └─ any short            → ON_HOLD        (partial reservations retained)
  *   ON_HOLD ─(stock received / re-allocation job)→ CONFIRMED automatically
  *   CONFIRMED/PENDING_DISPATCH ─(courier submission)→ courier consignment created
  *   dispatch → reserved stock moves to courier custody, order DISPATCHED
- *   delivery confirmed → DELIVERED, sales + COGS recognised once, COD receivable raised
- *   cancel → reservations released, stock restored where applicable
+ *   full/partial delivery → delivered quantities recognised, COD receivable raised
+ *   cancel → reservations released, exchange return portions restored where applicable
  *
  * Every stock mutation happens inside the same transaction as the order change so the
  * order can never claim stock it did not actually reserve.
@@ -56,7 +67,9 @@ export interface CreateOrderLine {
 
 export interface CreateOrderInput {
   storeId: string;
-  orderType: 'ONLINE' | 'IN_STORE' | 'PREORDER';
+  orderType: 'ONLINE' | 'IN_STORE' | 'PREORDER' | 'EXCHANGE';
+  status?: 'PENDING' | 'DRAFT';
+  referenceOrderId?: string | null;
   salesChannelId?: string | null;
   customerId?: string | null;
   customerName: string;
@@ -91,10 +104,21 @@ async function loadVariantPricing(tx: TxClient, lines: Array<{ variantId: string
   return map;
 }
 
-export async function createOrder(session: ActiveSession, input: CreateOrderInput) {
-  return withDeadlockRetry(async () =>
-    prisma.$transaction(
-      async (tx) => {
+export async function createOrder(session: ActiveSession, input: CreateOrderInput, existingTx?: TxClient) {
+  const execute = async (tx: TxClient) => {
+        const mergedLines = new Map<string, CreateOrderLine>();
+        for (const line of input.lines) {
+          const existing = mergedLines.get(line.variantId);
+          if (!existing) mergedLines.set(line.variantId, { ...line });
+          else {
+            if (existing.manualUnitPrice && line.manualUnitPrice && !toDecimal(existing.manualUnitPrice).equals(toDecimal(line.manualUnitPrice))) {
+              throw AppError.validation('The same variant was added twice with different manual prices. Keep one line and edit its quantity.');
+            }
+            existing.quantity = roundQty(toDecimal(existing.quantity).plus(toDecimal(line.quantity))).toString();
+            existing.manualUnitPrice = existing.manualUnitPrice ?? line.manualUnitPrice ?? null;
+          }
+        }
+        input = { ...input, lines: Array.from(mergedLines.values()) };
         const variantMap = await loadVariantPricing(tx, input.lines);
 
         const pricingLines = input.lines.map((line) => {
@@ -125,6 +149,7 @@ export async function createOrder(session: ActiveSession, input: CreateOrderInpu
           discount: input.discount ?? null,
           deliveryCharge: input.deliveryCharge ?? 0,
         });
+        const initialStatus: OrderStatus = input.status ?? 'PENDING';
 
         const orderNumber = await nextDocumentNumber(tx, 'ORDER');
 
@@ -134,8 +159,10 @@ export async function createOrder(session: ActiveSession, input: CreateOrderInpu
             storeId: input.storeId,
             customerId: input.customerId ?? null,
             orderType: input.orderType,
+            referenceOrderId: input.referenceOrderId ?? null,
             salesChannelId: input.salesChannelId ?? null,
-            status: 'DRAFT',
+            status: initialStatus,
+            expectedCod: input.orderType === 'ONLINE' || input.orderType === 'EXCHANGE' ? priced.grandTotal : 0,
             subtotal: priced.subtotal,
             discountTotal: roundMoney(priced.lineDiscountTotal.plus(priced.orderDiscountTotal)),
             deliveryCharge: priced.deliveryCharge,
@@ -165,6 +192,7 @@ export async function createOrder(session: ActiveSession, input: CreateOrderInpu
                 lineDiscountTotal: line.lineDiscountTotal,
                 allocatedOrderDiscount: line.allocatedOrderDiscount,
                 lineTotal: line.lineTotal,
+                statusPortions: { create: { quantity: line.quantity, status: initialStatus, statusSource: 'INHERITED' } },
               })),
             },
             discounts: input.discount
@@ -182,9 +210,9 @@ export async function createOrder(session: ActiveSession, input: CreateOrderInpu
               create: {
                 dimension: 'order',
                 fromStatus: null,
-                toStatus: 'DRAFT',
+                toStatus: initialStatus,
                 actorId: session.user.id,
-                reason: 'Order created',
+                reason: initialStatus === 'DRAFT' ? 'Order saved as draft' : 'Order created — pending confirmation',
               },
             },
           },
@@ -209,10 +237,136 @@ export async function createOrder(session: ActiveSession, input: CreateOrderInpu
         });
 
         return { orderId: order.id, orderNumber: order.orderNumber, grandTotal: priced.grandTotal };
+  };
+  if (existingTx) return execute(existingTx);
+  return withDeadlockRetry(async () => prisma.$transaction(execute, { timeout: 25000 }));
+}
+
+export interface CreateExchangeOrderInput extends CreateOrderInput {
+  requestKey: string;
+  originalOrderId: string;
+  reason: string;
+  returnedItems: Array<{ orderItemId: string; quantity: string | number }>;
+}
+
+/**
+ * An exchange is a normal priced order linked to the original sale. The selected original
+ * quantities enter Return Processing, but no original-price offset or immediate stock
+ * movement is applied. Cancelling the exchange restores those exact portions.
+ */
+export async function createExchangeOrder(session: ActiveSession, input: CreateExchangeOrderInput) {
+  if (!input.returnedItems.length) throw AppError.validation('Select at least one delivered quantity to exchange.');
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${input.originalOrderId} FOR UPDATE`;
+    const key = `exchange:${input.requestKey}`;
+    const existing = await tx.idempotencyKey.findUnique({ where: { key } });
+    if (existing?.responseRef) {
+      const order = await tx.order.findUnique({ where: { id: existing.responseRef } });
+      if (!order || order.referenceOrderId !== input.originalOrderId) throw AppError.conflict('This exchange request key was already used for another order.');
+      return { orderId: order.id, orderNumber: order.orderNumber, returnId: null, duplicate: true };
+    }
+
+    const original = await tx.order.findUnique({
+      where: { id: input.originalOrderId },
+      include: { items: { include: { statusPortions: true } } },
+    });
+    if (!original) throw AppError.notFound('Original order not found.');
+    assertReturnEligibleOrder(original.status);
+    await ensureLineStatusPortions(tx, original.id, 'DELIVERED');
+
+    const requested = new Map<string, Prisma.Decimal>();
+    for (const line of input.returnedItems) {
+      const qty = roundQty(toDecimal(line.quantity));
+      if (qty.lessThanOrEqualTo(0)) throw AppError.validation('Exchange quantity must be greater than zero.');
+      requested.set(line.orderItemId, (requested.get(line.orderItemId) ?? new Decimal(0)).plus(qty));
+    }
+    for (const [orderItemId, qty] of requested) {
+      const item = original.items.find((line) => line.id === orderItemId);
+      if (!item) throw AppError.validation('One of the selected items does not belong to the original order.');
+      if (qty.greaterThan(eligibleDeliveredQuantity(item.statusPortions))) {
+        throw AppError.validation(`Only ${eligibleDeliveredQuantity(item.statusPortions).toString()} delivered unit(s) of ${item.sku} are eligible for exchange.`);
+      }
+    }
+
+    const returningSkus = Array.from(requested.keys()).map((id) => original.items.find((item) => item.id === id)!.sku);
+    const returnNote = `Exchange for ${original.orderNumber}. Returning SKU(s): ${returningSkus.join(', ')}.`;
+    const order = await createOrder(session, {
+      ...input,
+      orderType: 'EXCHANGE',
+      referenceOrderId: original.id,
+      customerNotes: [input.customerNotes, returnNote].filter((value) => !!value?.trim()).join('\n'),
+    }, tx);
+
+    const reference = await nextDocumentNumber(tx, 'RETURN');
+    const returnRecord = await tx.return.create({
+      data: {
+        reference,
+        requestKey: `exchange:${input.requestKey}`,
+        exchangeOrderId: order.orderId,
+        orderId: original.id,
+        customerId: original.customerId,
+        storeId: original.storeId,
+        status: 'REQUESTED',
+        reason: input.reason,
+        notes: `Original quantities reserved in Return Processing for exchange order ${order.orderNumber}.`,
+        refundableAmount: 0,
       },
-      { timeout: 25000 },
-    ),
-  );
+    });
+    for (const [orderItemId, qty] of requested) {
+      const item = original.items.find((line) => line.id === orderItemId)!;
+      const portions = await moveDeliveredQuantityToReturnProcessing(tx, {
+        orderItemId,
+        quantity: qty,
+        status: 'RETURN_PROCESSING',
+        source: 'MANUAL',
+        actorId: session.user.id,
+        reason: `Exchange order ${order.orderNumber} created`,
+        reference: order.orderNumber,
+        returnId: returnRecord.id,
+      });
+      for (const portion of portions) {
+        await tx.returnItem.create({
+          data: {
+            returnId: returnRecord.id,
+            orderItemId,
+            variantId: item.variantId,
+            quantity: portion.quantity,
+            unitRefund: roundMoney(item.lineTotal.dividedBy(item.quantity.isZero() ? 1 : item.quantity)),
+            refundAmount: 0,
+            costBasisUnit: item.costBasisUnit,
+            statusPortionId: portion.id,
+          },
+        });
+      }
+    }
+    await tx.orderStatusHistory.create({
+      data: {
+        orderId: original.id,
+        dimension: 'line_item',
+        fromStatus: 'DELIVERED',
+        toStatus: 'RETURN_PROCESSING',
+        actorId: session.user.id,
+        reason: `Selected quantities moved to Return Processing for exchange ${order.orderNumber}`,
+      },
+    });
+    await tx.idempotencyKey.create({ data: { key, scope: 'exchange_order', responseRef: order.orderId } });
+    await recordAudit(tx, session, {
+      action: 'order.exchange_created',
+      entityType: 'Order',
+      entityId: order.orderId,
+      storeId: input.storeId,
+      summary: `Exchange order ${order.orderNumber} created from ${original.orderNumber}; original quantities are Return Processing`,
+      metadata: { originalOrderId: original.id, returnId: returnRecord.id, returningSkus },
+    });
+    await notify(tx, {
+      type: 'ACTION_REQUIRED',
+      title: `Exchange ${order.orderNumber} created`,
+      message: 'The new order uses normal pricing and fulfilment. Original quantities remain Return Processing until physically received.',
+      link: `/orders/${order.orderId}`,
+      orderId: order.orderId,
+    });
+    return { orderId: order.orderId, orderNumber: order.orderNumber, returnId: returnRecord.id };
+  }, { timeout: 30000 });
 }
 
 export interface ConfirmationResult {
@@ -239,9 +393,9 @@ export async function confirmOrder(session: ActiveSession, orderId: string): Pro
           include: { items: true },
         });
         if (!order) throw AppError.notFound('Order not found.');
-        if (order.status !== 'DRAFT' && order.status !== 'ON_HOLD') {
+        if (!['PENDING', 'DRAFT', 'ON_HOLD'].includes(order.status)) {
           throw AppError.invalidTransition(
-            `Only draft or on-hold orders can be confirmed (current status: ${order.status.replaceAll('_', ' ').toLowerCase()}).`,
+            `Only pending, draft or on-hold orders can be confirmed (current status: ${order.status.replaceAll('_', ' ').toLowerCase()}).`,
           );
         }
 
@@ -354,6 +508,13 @@ export async function confirmOrder(session: ActiveSession, orderId: string): Pro
               reason: anyOutstanding ? 'Partial reservation' : 'Stock reserved',
             },
           ],
+        });
+
+        await syncInheritedLineStatuses(tx, {
+          orderId: order.id,
+          status: lineStatusForOrder(newStatus),
+          actorId: session.user.id,
+          reason: anyOutstanding ? 'Order placed on hold' : 'Order confirmed',
         });
 
         await recordAudit(tx, session, {
@@ -483,6 +644,11 @@ export async function allocateHeldOrders(params: { storeId?: string; variantId?:
                   : 'Backordered units were allocated once stock arrived',
             },
           });
+          await syncInheritedLineStatuses(tx, {
+            orderId: order.id,
+            status: 'CONFIRMED',
+            reason: 'Stock allocation completed',
+          });
           await notify(tx, {
             type: 'SUCCESS',
             title: order.status === 'ON_HOLD' ? `Order ${order.orderNumber} released from hold` : `Order ${order.orderNumber} is fully allocated`,
@@ -505,9 +671,8 @@ export async function allocateHeldOrders(params: { storeId?: string; variantId?:
 }
 
 /** Mark an order as dispatched and move reserved stock into courier custody. */
-export async function dispatchOrder(session: ActiveSession, orderId: string, consignmentId: string) {
-  return withDeadlockRetry(async () =>
-    prisma.$transaction(async (tx) => {
+export async function dispatchOrder(session: ActiveSession, orderId: string, consignmentId: string, existingTx?: TxClient) {
+  const execute = async (tx: TxClient) => {
       const order = await tx.order.findUnique({
         where: { id: orderId },
         include: { items: true, reservations: true },
@@ -560,6 +725,12 @@ export async function dispatchOrder(session: ActiveSession, orderId: string, con
           { orderId: order.id, dimension: 'inventory', fromStatus: order.inventoryStatus, toStatus: 'DISPATCHED', actorId: session.user.id, reason: 'Stock moved to courier custody' },
         ],
       });
+      await syncInheritedLineStatuses(tx, {
+        orderId: order.id,
+        status: 'DISPATCHED',
+        actorId: session.user.id,
+        reason: 'Dispatched to courier',
+      });
       await recordAudit(tx, session, {
         action: 'order.dispatch',
         entityType: 'Order',
@@ -568,8 +739,9 @@ export async function dispatchOrder(session: ActiveSession, orderId: string, con
         summary: `Order ${order.orderNumber} dispatched (cost ${totalCost.toFixed(2)})`,
       });
       return { orderId: order.id, costBasis: totalCost };
-    }),
-  );
+  };
+  if (existingTx) return execute(existingTx);
+  return withDeadlockRetry(async () => prisma.$transaction(execute));
 }
 
 /**
@@ -583,6 +755,7 @@ export async function markDelivered(
 ) {
   return withDeadlockRetry(async () =>
     prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
       const order = await tx.order.findUnique({
         where: { id: orderId },
         include: { items: true, consignment: true },
@@ -596,41 +769,50 @@ export async function markDelivered(
       const deliveredAt = options.deliveredAt ?? new Date();
       const isCod = order.consignment
         ? toDecimal(order.consignment.codAmount ?? 0).greaterThan(0)
-        : order.orderType === 'ONLINE';
+        : order.orderType === 'ONLINE' || order.orderType === 'EXCHANGE';
+      const newlyDelivered = order.items.map((item) => ({ item, quantity: roundQty(item.quantity.minus(item.deliveredQuantity)) }));
+      const previouslyDeliveredUnits = order.items.reduce((total, item) => total.plus(item.deliveredQuantity), new Decimal(0));
+      const orderedUnits = order.items.reduce((total, item) => total.plus(item.quantity), new Decimal(0));
+      // The final handover true-ups any rounding left by earlier partial deliveries so the
+      // lifetime recognised sales, COGS and delivery income equal the original order exactly.
+      const targetSales = roundMoney(order.items.reduce((total, item) => total.plus(item.lineTotal), new Decimal(0)));
+      const targetCogs = roundMoney(order.items.reduce((total, item) => total.plus(item.cogsAmount), new Decimal(0)));
+      const recognisedSales = roundMoney(Decimal.max(targetSales.minus(order.recognisedSales), new Decimal(0)));
+      const cogs = roundMoney(Decimal.max(targetCogs.minus(order.cogsTotal), new Decimal(0)));
+      const previouslyRecognisedDelivery = roundMoney(order.deliveryCharge.times(previouslyDeliveredUnits).dividedBy(orderedUnits.isZero() ? 1 : orderedUnits));
+      const deliveryIncome = roundMoney(Decimal.max(order.deliveryCharge.minus(previouslyRecognisedDelivery), new Decimal(0)));
 
-      // Recognised sales = line totals net of returns to date.
-      const recognisedSales = roundMoney(
-        order.items.reduce<Prisma.Decimal>(
-          (a, item) => a.plus(item.lineTotal).minus(toDecimal(item.returnedQuantity).times(item.lineTotal.dividedBy(item.quantity.isZero() ? 1 : item.quantity))),
-          new Decimal(0),
-        ),
-      );
-      const cogs = roundMoney(order.items.reduce<Prisma.Decimal>((a, item) => a.plus(item.cogsAmount), new Decimal(0)));
-
-      await tx.orderItem.updateMany({ where: { orderId: order.id }, data: {} });
-
-      // Mark every line fully delivered (partial delivery is handled by a separate flow)
-      for (const item of order.items) {
-        await tx.orderItem.update({
-          where: { id: item.id },
-          data: { deliveredQuantity: item.quantity },
-        });
+      for (const line of newlyDelivered) {
+        await tx.orderItem.update({ where: { id: line.item.id }, data: { deliveredQuantity: line.item.quantity } });
+        if (order.consignment && line.quantity.greaterThan(0)) {
+          await releaseHeldOnDelivery(tx, {
+            consignmentId: order.consignment.id,
+            variantId: line.item.variantId,
+            quantity: line.quantity,
+            performedById: options.actorId ?? session?.user.id ?? undefined,
+          });
+        }
       }
 
+      const previousDeliveryCount = await tx.journalEntry.count({ where: { orderId: order.id, source: 'ORDER_DELIVERY' } });
+      const sourceId = previousDeliveryCount > 0 ? `DELIVERY:${order.id}:${previousDeliveryCount + 1}` : order.id;
       await tx.order.update({
         where: { id: order.id },
         data: {
           status: 'DELIVERED',
           courierStatus: 'DELIVERED',
           inventoryStatus: 'DELIVERED',
-          deliveredAt,
-          cogsTotal: cogs,
-          recognisedSales,
-          paymentStatus: isCod ? 'COD_COLLECTED_UNSETTLED' : order.paymentStatus === 'UNPAID' ? 'PAID' : order.paymentStatus,
+          deliveredAt: order.deliveredAt ?? deliveredAt,
+          cogsTotal: { increment: cogs },
+          recognisedSales: { increment: recognisedSales },
+          paymentStatus: isCod
+            ? ['REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED', 'COD_COLLECTED_UNSETTLED', 'COD_SETTLED'].includes(order.paymentStatus)
+              ? order.paymentStatus
+              : 'COD_PENDING'
+            : order.paymentStatus === 'UNPAID' ? 'PAID' : order.paymentStatus,
           paidTotal: isCod ? order.paidTotal : order.grandTotal,
         },
       });
-
       await tx.orderStatusHistory.create({
         data: {
           orderId: order.id,
@@ -641,15 +823,12 @@ export async function markDelivered(
           reason: options.reason ?? 'Delivery confirmed',
         },
       });
-
-      // Release courier custody for the delivered units (stock is now with the customer).
-      if (order.consignment) {
-        const held = await tx.courierHeldStock.findMany({ where: { consignmentId: order.consignment.id, releasedAt: null } });
-        for (const row of held) {
-          await tx.courierHeldStock.update({ where: { id: row.id }, data: { releasedAt: deliveredAt, quantity: 0 } });
-        }
-      }
-
+      await syncInheritedLineStatuses(tx, {
+        orderId: order.id,
+        status: 'DELIVERED',
+        actorId: options.actorId ?? session?.user.id ?? null,
+        reason: options.reason ?? 'Delivery confirmed',
+      });
       await postDeliveryRecognition(tx, {
         orderId: order.id,
         orderNumber: order.orderNumber,
@@ -657,27 +836,100 @@ export async function markDelivered(
         storeId: order.storeId,
         entryDate: deliveredAt,
         salesAmount: recognisedSales,
-        deliveryIncome: order.deliveryCharge,
+        deliveryIncome,
         cogsAmount: cogs,
         isCod,
+        sourceId,
         postedById: options.actorId ?? session?.user.id ?? null,
       });
-
       if (session) {
         await recordAudit(tx, session, {
           action: 'order.delivered',
           entityType: 'Order',
           entityId: order.id,
           storeId: order.storeId,
-          summary: `Order ${order.orderNumber} delivered — sales ${recognisedSales.toFixed(2)}, COGS ${cogs.toFixed(2)}`,
-          metadata: { isCod, recognisedSales: recognisedSales.toFixed(2), cogs: cogs.toFixed(2) },
+          summary: `Order ${order.orderNumber} delivery completed — sales ${recognisedSales.toFixed(2)}, COGS ${cogs.toFixed(2)}`,
+          metadata: { isCod, recognisedSales: recognisedSales.toFixed(2), cogs: cogs.toFixed(2), sourceId },
         });
       }
-
       logger.info('order.delivered', { orderId: order.id, recognisedSales: recognisedSales.toFixed(2), cogs: cogs.toFixed(2) });
       return { orderId: order.id, alreadyDelivered: false, recognisedSales, cogs };
     }),
   );
+}
+
+/** Record a partial handover while leaving the undispatched remainder in courier custody. */
+export async function markOrderPartiallyDelivered(
+  session: ActiveSession,
+  orderId: string,
+  deliveries: Array<{ orderItemId: string; quantity: string | number }>,
+  options: { deliveredAt?: Date; reason?: string } = {},
+) {
+  if (!deliveries.length) throw AppError.validation('Enter at least one delivered quantity.');
+  return withDeadlockRetry(async () => prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+    const order = await tx.order.findUnique({ where: { id: orderId }, include: { items: true, consignment: true } });
+    if (!order) throw AppError.notFound('Order not found.');
+    if (!['DISPATCHED', 'PARTIALLY_DELIVERED'].includes(order.status)) throw AppError.invalidTransition('Only dispatched or partially delivered orders can record a partial delivery.');
+    const requested = new Map<string, Prisma.Decimal>();
+    for (const line of deliveries) {
+      const quantity = roundQty(toDecimal(line.quantity));
+      if (quantity.lessThanOrEqualTo(0)) throw AppError.validation('Delivered quantity must be greater than zero.');
+      requested.set(line.orderItemId, (requested.get(line.orderItemId) ?? new Decimal(0)).plus(quantity));
+    }
+    const lines = Array.from(requested.entries()).map(([orderItemId, quantity]) => {
+      const item = order.items.find((line) => line.id === orderItemId);
+      if (!item) throw AppError.validation('One of the selected items does not belong to this order.');
+      const outstanding = roundQty(item.quantity.minus(item.deliveredQuantity));
+      if (quantity.greaterThan(outstanding)) throw AppError.validation(`Delivered quantity for ${item.sku} exceeds its outstanding ${outstanding.toString()}.`);
+      return { item, quantity };
+    });
+    const deliveredAt = options.deliveredAt ?? new Date();
+    const deliveredUnits = lines.reduce((total, line) => total.plus(line.quantity), new Decimal(0));
+    const totalOutstandingUnits = order.items.reduce((total, item) => total.plus(roundQty(item.quantity.minus(item.deliveredQuantity))), new Decimal(0));
+    if (deliveredUnits.equals(totalOutstandingUnits)) {
+      throw AppError.validation('Use Mark delivered when all remaining quantities are being handed over.');
+    }
+    const orderedUnits = order.items.reduce((total, item) => total.plus(item.quantity), new Decimal(0));
+    const sales = roundMoney(lines.reduce((total, line) => total.plus(line.item.lineTotal.times(line.quantity).dividedBy(line.item.quantity.isZero() ? 1 : line.item.quantity)), new Decimal(0)));
+    const cogs = roundMoney(lines.reduce((total, line) => total.plus(line.item.costBasisUnit.times(line.quantity)), new Decimal(0)));
+    const deliveryIncome = roundMoney(order.deliveryCharge.times(deliveredUnits).dividedBy(orderedUnits.isZero() ? 1 : orderedUnits));
+    for (const line of lines) {
+      await tx.orderItem.update({ where: { id: line.item.id }, data: { deliveredQuantity: { increment: line.quantity } } });
+      await markQuantityDelivered(tx, { orderItemId: line.item.id, quantity: line.quantity, actorId: session.user.id, reason: options.reason ?? 'Partial delivery confirmed', reference: order.orderNumber });
+      if (order.consignment) await releaseHeldOnDelivery(tx, { consignmentId: order.consignment.id, variantId: line.item.variantId, quantity: line.quantity, performedById: session.user.id });
+    }
+    const deliveryCount = await tx.journalEntry.count({ where: { orderId: order.id, source: 'ORDER_DELIVERY' } });
+    const isCod = order.consignment ? toDecimal(order.consignment.codAmount ?? 0).greaterThan(0) : order.orderType === 'ONLINE' || order.orderType === 'EXCHANGE';
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        status: 'PARTIALLY_DELIVERED',
+        courierStatus: 'PARTIAL_DELIVERED',
+        inventoryStatus: 'DISPATCHED',
+        deliveredAt: order.deliveredAt ?? deliveredAt,
+        cogsTotal: { increment: cogs },
+        recognisedSales: { increment: sales },
+        paymentStatus: isCod
+          ? ['REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED', 'COD_COLLECTED_UNSETTLED', 'COD_SETTLED'].includes(order.paymentStatus)
+            ? order.paymentStatus
+            : 'COD_PENDING'
+          : order.paymentStatus,
+      },
+    });
+    await tx.orderStatusHistory.create({ data: { orderId, dimension: 'order', fromStatus: order.status, toStatus: 'PARTIALLY_DELIVERED', actorId: session.user.id, reason: options.reason ?? 'Partial delivery confirmed' } });
+    await postDeliveryRecognition(tx, {
+      orderId, orderNumber: order.orderNumber, orderType: order.orderType, storeId: order.storeId,
+      entryDate: deliveredAt, salesAmount: sales, deliveryIncome, cogsAmount: cogs, isCod,
+      sourceId: `DELIVERY:${order.id}:${deliveryCount + 1}`, postedById: session.user.id,
+    });
+    await recordAudit(tx, session, {
+      action: 'order.partially_delivered', entityType: 'Order', entityId: order.id, storeId: order.storeId,
+      summary: `Order ${order.orderNumber} partially delivered — ${deliveredUnits.toString()} unit(s), sales ${sales.toFixed(2)}, COGS ${cogs.toFixed(2)}`,
+      metadata: { deliveredUnits: deliveredUnits.toString(), sales: sales.toFixed(2), cogs: cogs.toFixed(2) },
+    });
+    return { orderId, deliveredUnits, recognisedSales: sales, cogs };
+  }, { timeout: 30000 }));
 }
 
 /** Cancel an order, releasing reservations and restoring stock already dispatched. */
@@ -691,7 +943,7 @@ export async function cancelOrder(
     prisma.$transaction(async (tx) => {
       const order = await tx.order.findUnique({
         where: { id: orderId },
-        include: { items: true, reservations: true, consignment: true },
+        include: { items: true, reservations: true, consignment: true, exchangeReturn: { include: { items: true } } },
       });
       if (!order) throw AppError.notFound('Order not found.');
       if (order.status === 'CANCELLED') return { orderId: order.id, alreadyCancelled: true };
@@ -714,6 +966,24 @@ export async function cancelOrder(
         }
       }
 
+      let restoredExchangeQuantity = 0;
+      if (order.exchangeReturn) {
+        restoredExchangeQuantity = await restoreExchangeReturnPortions(tx, {
+          returnId: order.exchangeReturn.id,
+          actorId: session.user.id,
+          reason: `Exchange order ${order.orderNumber} cancelled: ${reason}`,
+          reference: order.orderNumber,
+        });
+        const hasReceivedExchangeItems = order.exchangeReturn.items.some((item) => item.physicallyReceivedQuantity.greaterThan(0));
+        await tx.return.update({
+          where: { id: order.exchangeReturn.id },
+          data: {
+            status: hasReceivedExchangeItems ? order.exchangeReturn.status : 'CANCELLED',
+            notes: [order.exchangeReturn.notes, `Cancelled with exchange order ${order.orderNumber}; ${restoredExchangeQuantity} unresolved portion(s) restored.`].filter(Boolean).join('\n'),
+          },
+        });
+      }
+
       await tx.order.update({
         where: { id: order.id },
         data: {
@@ -729,13 +999,19 @@ export async function cancelOrder(
           { orderId: order.id, dimension: 'inventory', fromStatus: order.inventoryStatus, toStatus: 'RELEASED', actorId: session.user.id, reason: 'Reservations released' },
         ],
       });
+      await syncInheritedLineStatuses(tx, {
+        orderId: order.id,
+        status: 'CANCELLED',
+        actorId: session.user.id,
+        reason,
+      });
       await recordAudit(tx, session, {
         action: 'order.cancel',
         entityType: 'Order',
         entityId: order.id,
         storeId: order.storeId,
         summary: `Order ${order.orderNumber} cancelled: ${reason}`,
-        metadata: { releasedReservations: released, override: !!options.override },
+        metadata: { releasedReservations: released, override: !!options.override, restoredExchangePortions: restoredExchangeQuantity },
       });
       return { orderId: order.id, alreadyCancelled: false, released };
     }),
@@ -780,6 +1056,14 @@ export async function updateOrderStatus(
 
   return prisma.$transaction(async (tx) => {
     await tx.order.update({ where: { id: order.id }, data });
+    if (input.dimension === 'order') {
+      await syncInheritedLineStatuses(tx, {
+        orderId: order.id,
+        status: lineStatusForOrder(input.toStatus as OrderStatus),
+        actorId: session.user.id,
+        reason: input.reason ?? 'Order status changed',
+      });
+    }
     await tx.orderStatusHistory.create({
       data: {
         orderId: order.id,

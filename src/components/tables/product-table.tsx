@@ -35,6 +35,7 @@ export interface ProductRow {
   variants: Array<{
     id: string;
     sku: string;
+    barcode: string | null;
     name: string | null;
     attributes: string;
     price: string;
@@ -194,6 +195,7 @@ export function ProductTable({ rows, canManage, showStock }: { rows: ProductRow[
                             <tr className="text-2xs uppercase tracking-wide text-muted-foreground">
                               <th className="py-1 pr-3 text-left font-semibold">Variant</th>
                               <th className="py-1 pr-3 text-left font-semibold">SKU</th>
+                              <th className="py-1 pr-3 text-left font-semibold">Barcode</th>
                               <th className="py-1 pr-3 text-right font-semibold">Price</th>
                               <th className="py-1 pr-3 text-right font-semibold">Cost</th>
                               {showStock ? <th className="py-1 pr-3 text-right font-semibold">On hand</th> : null}
@@ -210,6 +212,7 @@ export function ProductTable({ rows, canManage, showStock }: { rows: ProductRow[
                                   {!variant.isActive ? <Badge variant="muted" className="ml-1">inactive</Badge> : null}
                                 </td>
                                 <td className="py-1.5 pr-3 font-mono text-2xs">{variant.sku}</td>
+                                <td className="py-1.5 pr-3 font-mono text-2xs text-muted-foreground">{variant.barcode ?? '—'}</td>
                                 <td className="py-1.5 pr-3 text-right tabular">{formatMoney(variant.price)}</td>
                                 <td className="py-1.5 pr-3 text-right tabular text-muted-foreground">{formatMoney(variant.cost)}</td>
                                 {showStock ? <td className="py-1.5 pr-3 text-right tabular">{formatQty(variant.onHand)}</td> : null}

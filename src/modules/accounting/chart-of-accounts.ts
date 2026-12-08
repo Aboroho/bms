@@ -150,7 +150,7 @@ export const ACC = {
 export type AccountCode = (typeof ACC)[keyof typeof ACC] | string;
 
 /** Revenue account by order type. */
-export function salesAccountForOrderType(orderType: 'ONLINE' | 'IN_STORE' | 'PREORDER'): string {
+export function salesAccountForOrderType(orderType: 'ONLINE' | 'IN_STORE' | 'PREORDER' | 'EXCHANGE'): string {
   switch (orderType) {
     case 'IN_STORE':
       return ACC.SALES_IN_STORE;

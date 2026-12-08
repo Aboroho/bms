@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Loader2, PackageSearch, Search, Undo2 } from 'lucide-react';
@@ -42,6 +42,7 @@ export function NewReturnFlow() {
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const requestKey = useRef('');
 
   const search = async () => {
     if (query.trim().length < 2) return;
@@ -76,10 +77,19 @@ export function NewReturnFlow() {
       .filter(([, qty]) => qty && Number(qty) > 0)
       .map(([orderItemId, quantity]) => ({ orderItemId, quantity }));
     if (items.length === 0) return setError('Enter the quantity being returned for at least one item.');
+    for (const item of order.items) {
+      const raw = quantities[item.id] ?? '';
+      if (!raw) continue;
+      const quantity = Number(raw);
+      if (!/^\d+(\.\d{1,3})?$/.test(raw) || quantity <= 0 || quantity > Number(item.returnableQuantity)) {
+        return setError(`Enter a return quantity between 0 and ${item.returnableQuantity} for ${item.sku}.`);
+      }
+    }
     if (reason.trim().length < 5) return setError('Describe why the customer is returning the goods.');
 
     setSubmitting(true);
-    const result = await createReturnAction({ orderId: order.id, reason, notes: notes || null, items });
+    if (!requestKey.current) requestKey.current = crypto.randomUUID();
+    const result = await createReturnAction({ orderId: order.id, requestKey: requestKey.current, reason, notes: notes || null, items });
     setSubmitting(false);
     if (!result.ok) {
       setError(result.message);
@@ -87,7 +97,7 @@ export function NewReturnFlow() {
       return;
     }
     toast.success(result.message ?? 'Return created.');
-    router.push(`/returns/${result.data.returnId}`);
+    router.push(`/orders/${order.id}`);
   };
 
   if (order) {
@@ -129,6 +139,10 @@ export function NewReturnFlow() {
                         placeholder="0"
                         className="h-8 text-right tabular"
                         inputMode="decimal"
+                        type="number"
+                        min="0"
+                        max={Number(item.returnableQuantity)}
+                        step="0.001"
                       />
                     </div>
                     <Button
@@ -180,8 +194,8 @@ export function NewReturnFlow() {
               </div>
               <Alert variant="info" className="mt-2">
                 <span className="text-xs">
-                  The refundable amount is computed from the original line, keeping any allocated order discount. Nothing is
-                  restocked until inspection.
+                  The refundable amount is computed from the original line, keeping any allocated order discount. Stock moves
+                  only when the item is physically received with an immediate Sellable, Damaged or Non-Sellable disposition.
                 </span>
               </Alert>
               {error ? <p className="text-xs text-destructive">{error}</p> : null}
@@ -225,7 +239,7 @@ export function NewReturnFlow() {
           </div>
 
           {results.length === 0 ? (
-            <p className="text-xs text-muted-foreground">Only dispatched or delivered orders can be returned.</p>
+            <p className="text-xs text-muted-foreground">Only Delivered or Partially Delivered orders can be returned.</p>
           ) : (
             <div className="divide-y rounded-md border">
               {results.map((result) => (
@@ -260,7 +274,7 @@ export function NewReturnFlow() {
         <CardContent className="space-y-2 text-xs text-muted-foreground">
           <p>• Only delivered quantity can be returned; quantities already returned are excluded.</p>
           <p>• The refundable amount is the original line value — including its share of any order discount.</p>
-          <p>• Stock moves only at inspection: good units return to saleable, damaged units are written off at cost.</p>
+          <p>• Stock moves only at physical receipt: sellable units return to available stock; damaged and non-sellable units stay unavailable.</p>
           <p>• Refunds are capped at what the customer actually paid; paying more needs an authorised exception.</p>
         </CardContent>
       </Card>

@@ -31,7 +31,10 @@ import {
   cancelConsignmentAction,
   dispatchInHouseAction,
   updateOrderStatusAction,
+  markPartiallyDeliveredAction,
 } from '@/server/actions/order-actions';
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 
 export interface OrderActionState {
   orderId: string;
@@ -45,13 +48,15 @@ export interface OrderActionState {
   canConfirm: boolean;
   canCancel: boolean;
   canDeliver: boolean;
+  canPartialDeliver: boolean;
+  deliverableLines: Array<{ orderItemId: string; label: string; outstandingQuantity: string }>;
   canDispatch: boolean;
   canSubmitCourier: boolean;
   canOverride: boolean;
   nextStatuses: string[];
 }
 
-type DialogKind = 'cancel' | 'deliver' | 'courier-cancel' | 'override' | 'dispatch' | null;
+type DialogKind = 'cancel' | 'deliver' | 'partial-deliver' | 'courier-cancel' | 'override' | 'dispatch' | null;
 
 export function OrderActions({ state }: { state: OrderActionState }) {
   const router = useRouter();
@@ -117,6 +122,11 @@ export function OrderActions({ state }: { state: OrderActionState }) {
             <PackageCheck className="size-4" /> Mark delivered
           </Button>
         ) : null}
+        {state.canPartialDeliver ? (
+          <Button size="sm" variant="outline" onClick={() => setDialog('partial-deliver')}>
+            <PackageCheck className="size-4" /> Record partial delivery
+          </Button>
+        ) : null}
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -166,6 +176,14 @@ export function OrderActions({ state }: { state: OrderActionState }) {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+
+      <PartialDeliveryDialog
+        open={dialog === 'partial-deliver'}
+        onOpenChange={(open) => !open && setDialog(null)}
+        orderId={state.orderId}
+        lines={state.deliverableLines}
+        onSaved={() => startTransition(() => router.refresh())}
+      />
 
       <ConfirmDialog
         open={dialog === 'cancel'}
@@ -224,7 +242,7 @@ export function OrderActions({ state }: { state: OrderActionState }) {
         open={dialog === 'override'}
         onOpenChange={(open) => !open && setDialog(null)}
         currentStatus={state.status}
-        options={['DRAFT', 'ON_HOLD', 'CONFIRMED', 'PENDING_DISPATCH', 'DISPATCHED', 'DELIVERED', 'RETURNED', 'CANCELLED']}
+        options={['DRAFT', 'PENDING', 'ON_HOLD', 'CONFIRMED', 'PENDING_DISPATCH', 'DISPATCHED', 'PARTIALLY_DELIVERED', 'DELIVERED', 'RETURNED', 'CANCELLED']}
         onSubmit={async (toStatus, reason) => {
           await run('override', () =>
             updateOrderStatusAction({ orderId: state.orderId, dimension: 'order', toStatus, reason, override: true }),
@@ -237,6 +255,51 @@ export function OrderActions({ state }: { state: OrderActionState }) {
   );
 }
 
+
+function PartialDeliveryDialog({ open, onOpenChange, orderId, lines, onSaved }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  orderId: string;
+  lines: Array<{ orderItemId: string; label: string; outstandingQuantity: string }>;
+  onSaved: () => void;
+}) {
+  const [quantities, setQuantities] = useState<Record<string, string>>({});
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async () => {
+    setError(null);
+    const items = Object.entries(quantities).filter(([, quantity]) => Number(quantity) > 0).map(([orderItemId, quantity]) => ({ orderItemId, quantity }));
+    if (!items.length) return setError('Enter the quantity physically handed over for at least one line.');
+    setSaving(true);
+    const result = await markPartiallyDeliveredAction({ orderId, items, reason: reason || undefined });
+    setSaving(false);
+    if (!result.ok) return setError(result.message);
+    toast.success(result.message ?? 'Partial delivery recorded.');
+    setQuantities({});
+    setReason('');
+    onOpenChange(false);
+    onSaved();
+  };
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent size="lg">
+        <DialogHeader><DialogTitle>Record partial delivery</DialogTitle><DialogDescription>Only quantities entered here are recognised as delivered. The remainder stays in courier custody.</DialogDescription></DialogHeader>
+        <DialogBody className="space-y-3">
+          {lines.map((line) => (
+            <div key={line.orderItemId} className="flex items-center gap-3 rounded-md border p-2.5">
+              <div className="min-w-0 flex-1"><p className="text-sm font-medium">{line.label}</p><p className="text-2xs text-muted-foreground">{line.outstandingQuantity} outstanding</p></div>
+              <Input value={quantities[line.orderItemId] ?? ''} onChange={(event) => setQuantities({ ...quantities, [line.orderItemId]: event.target.value.replace(/[^\d.]/g, '') })} placeholder="0" inputMode="decimal" className="h-8 w-24 text-right tabular" aria-label={`Delivered quantity for ${line.label}`} />
+            </div>
+          ))}
+          <Input value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Delivery note (optional)" />
+          {error ? <p className="text-xs text-destructive">{error}</p> : null}
+        </DialogBody>
+        <DialogFooter><Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button><Button onClick={submit} loading={saving}>Record partial delivery</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 function OverrideDialog({
   open,

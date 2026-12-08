@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ReturnActions } from './return-actions';
+import { PayRefundButton } from '@/components/returns/pay-refund-button';
 import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { formatStamp } from '@/lib/formatting/date';
@@ -23,7 +24,7 @@ export default async function ReturnDetailPage({ params }: { params: Promise<{ i
   const record = await prisma.return.findUnique({
     where: { id },
     include: {
-      order: { select: { id: true, orderNumber: true, customerName: true, customerPhone: true, grandTotal: true, paidTotal: true, refundedTotal: true, status: true, paymentStatus: true } },
+      order: { select: { id: true, orderNumber: true, customerName: true, customerPhone: true, grandTotal: true, paidTotal: true, refundedTotal: true, status: true, paymentStatus: true, refunds: { select: { amount: true, status: true } } } },
       customer: { select: { id: true, name: true, phone: true } },
       items: {
         include: {
@@ -36,6 +37,7 @@ export default async function ReturnDetailPage({ params }: { params: Promise<{ i
         },
       },
       refunds: { orderBy: { createdAt: 'desc' } },
+      receipts: { orderBy: { createdAt: 'desc' }, include: { items: true, store: { select: { code: true } } } },
       journals: { select: { id: true, entryNumber: true, entryDate: true, source: true, status: true } },
       movements: { orderBy: { createdAt: 'asc' }, include: { store: { select: { code: true } } } },
     },
@@ -46,9 +48,17 @@ export default async function ReturnDetailPage({ params }: { params: Promise<{ i
 
   const totalUnits = record.items.reduce((acc, item) => acc + Number(item.quantity), 0);
   const refunded = record.refunds.filter((refund) => ['PAID', 'APPROVED', 'PENDING'].includes(refund.status)).reduce((acc, refund) => acc + Number(refund.amount), 0);
+  const orderReservedRefunded = record.order.refunds.filter((refund) => ['PAID', 'APPROVED', 'PENDING'].includes(refund.status)).reduce((acc, refund) => acc + Number(refund.amount), 0);
+  const receivedRefundable = record.items.reduce((total, item) => {
+    const quantity = Number(item.quantity);
+    return total + (quantity > 0 ? (Number(item.refundAmount) * Number(item.physicallyReceivedQuantity)) / quantity : 0);
+  }, 0);
 
-  const canInspect = record.status === 'RECEIVED' && hasPermission(session, 'returns.inspect');
-  const canRefund = hasPermission(session, 'returns.refund') && ['RECEIVED', 'INSPECTED', 'COMPLETED'].includes(record.status);
+  const refundableBalance = Math.min(
+    Math.max(0, receivedRefundable - refunded),
+    Math.max(0, Number(record.order.paidTotal) - orderReservedRefunded),
+  );
+  const canRefund = hasPermission(session, 'returns.refund') && ['RECEIVED', 'INSPECTED', 'COMPLETED'].includes(record.status) && record.items.some((item) => item.physicallyReceivedQuantity.greaterThan(0));
 
   return (
     <div className="space-y-4">
@@ -67,25 +77,9 @@ export default async function ReturnDetailPage({ params }: { params: Promise<{ i
             <ReturnActions
               returnId={record.id}
               orderId={record.order.id}
-              status={record.status}
-              refundableAmount={record.refundableAmount.toString()}
-              alreadyRefunded={refunded.toFixed(2)}
-              paidTotal={record.order.paidTotal.toString()}
-              canApprove={hasPermission(session, 'returns.manage') && record.status === 'REQUESTED'}
-              canReceive={hasPermission(session, 'returns.manage') && record.status === 'APPROVED'}
-              canInspect={canInspect}
+              remaining={refundableBalance}
               canRefund={canRefund}
               canException={hasPermission(session, 'returns.refund_exception')}
-              items={record.items.map((item) => ({
-                returnItemId: item.id,
-                label: `${item.variant.product.name}${item.variant.name ? ` · ${item.variant.name}` : ''}`,
-                quantity: item.quantity.toString(),
-                unitRefund: item.unitRefund.toString(),
-                refundAmount: item.refundAmount.toString(),
-                inspectionResult: item.inspectionResult,
-                restockedQuantity: item.restockedQuantity.toString(),
-                damagedQuantity: item.damagedQuantity.toString(),
-              }))}
             />
           </>
         }
@@ -144,9 +138,11 @@ export default async function ReturnDetailPage({ params }: { params: Promise<{ i
                 <TableHead className="text-right">Qty</TableHead>
                 <TableHead className="text-right">Unit refund</TableHead>
                 <TableHead className="text-right">Refund amount</TableHead>
-                <TableHead>Inspection</TableHead>
-                <TableHead className="text-right">Restocked</TableHead>
+                <TableHead>Receipt / disposition</TableHead>
+                <TableHead className="text-right">Received</TableHead>
+                <TableHead className="text-right">Sellable</TableHead>
                 <TableHead className="text-right">Damaged</TableHead>
+                <TableHead className="text-right">Non-sellable</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -170,26 +166,22 @@ export default async function ReturnDetailPage({ params }: { params: Promise<{ i
                     <Money value={item.refundAmount} />
                   </TableCell>
                   <TableCell>
-                    <Badge
-                      variant={
-                        item.inspectionResult === 'GOOD'
-                          ? 'success'
-                          : item.inspectionResult === 'DAMAGED' || item.inspectionResult === 'UNSALEABLE'
-                            ? 'destructive'
-                            : item.inspectionResult === 'MISSING'
-                              ? 'warning'
-                              : 'muted'
-                      }
-                    >
-                      {item.inspectionResult.replaceAll('_', ' ').toLowerCase()}
+                    <Badge variant={item.physicallyReceivedQuantity.greaterThan(0) ? 'success' : 'muted'}>
+                      {item.physicallyReceivedQuantity.greaterThan(0) ? item.inspectionResult.replaceAll('_', ' ').toLowerCase() : 'awaiting receipt'}
                     </Badge>
                     {item.inspectionNotes ? <p className="mt-0.5 text-2xs text-muted-foreground">{item.inspectionNotes}</p> : null}
+                  </TableCell>
+                  <TableCell className="text-right tabular">
+                    <Qty value={item.physicallyReceivedQuantity} muted={item.physicallyReceivedQuantity.isZero()} />
                   </TableCell>
                   <TableCell className="text-right tabular text-success">
                     {Number(item.restockedQuantity) > 0 ? <Qty value={item.restockedQuantity} /> : '—'}
                   </TableCell>
                   <TableCell className="text-right tabular text-destructive">
                     {Number(item.damagedQuantity) > 0 ? <Qty value={item.damagedQuantity} /> : '—'}
+                  </TableCell>
+                  <TableCell className="text-right tabular text-muted-foreground">
+                    {Number(item.nonSellableQuantity) > 0 ? <Qty value={item.nonSellableQuantity} /> : '—'}
                   </TableCell>
                 </TableRow>
               ))}
@@ -234,6 +226,9 @@ export default async function ReturnDetailPage({ params }: { params: Promise<{ i
                     <p className="text-2xs">
                       <StatusBadge status={refund.status} />
                     </p>
+                    {hasPermission(session, 'returns.refund') && ['APPROVED', 'PENDING'].includes(refund.status) ? (
+                      <PayRefundButton refundId={refund.id} amount={refund.amount.toFixed(2)} />
+                    ) : null}
                   </div>
                 </div>
               ))
@@ -253,6 +248,34 @@ export default async function ReturnDetailPage({ params }: { params: Promise<{ i
                     {journal.entryNumber}
                   </Link>
                   <Badge variant="muted">{journal.source.replaceAll('_', ' ').toLowerCase()}</Badge>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        ) : null}
+
+        {record.receipts.length > 0 ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>Physical receipts</CardTitle>
+              <CardDescription>Each receipt records immediate stock disposition.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {record.receipts.map((receipt) => (
+                <div key={receipt.id} className="rounded-md border p-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium">{receipt.store.code}</span>
+                    <span className="text-muted-foreground">{formatStamp(receipt.createdAt)}</span>
+                  </div>
+                  {receipt.notes ? <p className="mt-1 text-muted-foreground">{receipt.notes}</p> : null}
+                  <ul className="mt-1 space-y-0.5 text-2xs text-muted-foreground">
+                    {receipt.items.map((item) => (
+                      <li key={item.id} className="flex justify-between gap-2">
+                        <span>{item.disposition.replaceAll('_', ' ').toLowerCase()}</span>
+                        <Qty value={item.quantity} />
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               ))}
             </CardContent>

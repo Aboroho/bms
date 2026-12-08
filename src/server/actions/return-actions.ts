@@ -2,19 +2,18 @@
 
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { requirePermission, hasPermission } from '@/lib/auth/context';
+import { requirePermission, hasPermission, assertStoreAccess } from '@/lib/auth/context';
 import { runAction, actionOk, type ActionResult } from '@/lib/http/action-result';
 import {
   createReturn,
   approveReturn,
-  receiveReturn,
-  inspectReturn,
-  createExchange,
+  receiveReturnWithDisposition,
   createRefund,
   payRefund,
 } from '@/modules/returns/return-service';
 import { prisma } from '@/lib/db/prisma';
 import { AppError } from '@/lib/errors/app-error';
+import type { ActiveSession } from '@/lib/auth/session';
 
 const qty = z.union([z.string(), z.number()]).transform((value, ctx) => {
   const text = String(value).trim();
@@ -25,33 +24,46 @@ const qty = z.union([z.string(), z.number()]).transform((value, ctx) => {
   return text;
 });
 
+async function assertReturnAccess(session: ActiveSession, returnId: string) {
+  const record = await prisma.return.findUnique({ where: { id: returnId }, select: { order: { select: { storeId: true } } } });
+  if (!record) throw AppError.notFound('Return not found.');
+  assertStoreAccess(session, record.order.storeId);
+}
+
 export async function createReturnAction(raw: unknown): Promise<ActionResult<{ returnId: string; reference: string }>> {
   return runAction(async () => {
-    const session = await requirePermission('returns.manage');
+    const session = await requirePermission('returns.initiate');
     const input = z
       .object({
         orderId: z.string().min(1),
+        requestKey: z.string().min(8).max(80),
         reason: z.string().trim().min(5, 'Describe the reason for the return').max(400),
         notes: z.string().trim().max(2000).optional().nullable(),
         items: z.array(z.object({ orderItemId: z.string().min(1), quantity: qty })).min(1, 'Select at least one item'),
       })
       .parse(raw);
 
+    const order = await prisma.order.findUnique({ where: { id: input.orderId }, select: { storeId: true } });
+    if (!order) throw AppError.notFound('Order not found.');
+    assertStoreAccess(session, order.storeId);
     const result = await createReturn(session, {
       orderId: input.orderId,
+      requestKey: input.requestKey,
       reason: input.reason,
       notes: input.notes ?? undefined,
       items: input.items,
     });
     revalidatePath('/returns');
     revalidatePath(`/orders/${input.orderId}`);
-    return actionOk({ returnId: result.returnId, reference: result.reference }, `Return ${result.reference} created.`);
+    revalidatePath(`/returns/${result.returnId}`);
+    return actionOk({ returnId: result.returnId, reference: result.reference }, `Return ${result.reference} created — selected quantities are Return Processing.`);
   });
 }
 
 export async function approveReturnAction(returnId: string): Promise<ActionResult> {
   return runAction(async () => {
     const session = await requirePermission('returns.manage');
+    await assertReturnAccess(session, returnId);
     await approveReturn(session, returnId);
     revalidatePath('/returns');
     revalidatePath(`/returns/${returnId}`);
@@ -59,50 +71,37 @@ export async function approveReturnAction(returnId: string): Promise<ActionResul
   });
 }
 
-export async function receiveReturnAction(returnId: string): Promise<ActionResult> {
+export async function receiveReturnWithDispositionAction(raw: unknown): Promise<ActionResult<{ receiptId: string }>> {
   return runAction(async () => {
-    const session = await requirePermission('returns.manage');
-    await receiveReturn(session, returnId);
-    revalidatePath('/returns');
-    revalidatePath(`/returns/${returnId}`);
-    return actionOk(undefined, 'Return received — inspect the items to restock them.');
-  });
-}
-
-export async function inspectReturnAction(raw: unknown): Promise<ActionResult> {
-  return runAction(async () => {
-    const session = await requirePermission('returns.inspect');
-    const input = z
-      .object({
-        returnId: z.string().min(1),
-        items: z
-          .array(
-            z.object({
-              returnItemId: z.string().min(1),
-              result: z.enum(['GOOD', 'DAMAGED', 'UNSALEABLE', 'MISSING']),
-              notes: z.string().trim().max(400).optional().nullable(),
-              restockQuantity: z.union([z.string(), z.number()]).optional(),
-              damagedQuantity: z.union([z.string(), z.number()]).optional(),
-            }),
-          )
-          .min(1),
-      })
-      .parse(raw);
-
-    await inspectReturn(session, {
+    const session = await requirePermission('returns.receive');
+    const input = z.object({
+      returnId: z.string().min(1),
+      idempotencyKey: z.string().min(8).max(80),
+      storeId: z.string().min(1),
+      notes: z.string().trim().max(2000).optional().nullable(),
+      items: z.array(z.object({
+        returnItemId: z.string().min(1),
+        quantity: qty,
+        disposition: z.enum(['SELLABLE', 'DAMAGED', 'NON_SELLABLE']),
+      })).min(1),
+    }).parse(raw);
+    assertStoreAccess(session, input.storeId);
+    const record = await prisma.return.findUnique({ where: { id: input.returnId }, select: { order: { select: { storeId: true } } } });
+    if (!record) throw AppError.notFound('Return not found.');
+    assertStoreAccess(session, record.order.storeId);
+    const result = await receiveReturnWithDisposition(session, {
       returnId: input.returnId,
-      items: input.items.map((item) => ({
-        returnItemId: item.returnItemId,
-        result: item.result,
-        notes: item.notes ?? undefined,
-        restockQuantity: item.restockQuantity,
-        damagedQuantity: item.damagedQuantity,
-      })),
+      idempotencyKey: input.idempotencyKey,
+      storeId: input.storeId,
+      notes: input.notes ?? undefined,
+      items: input.items,
     });
     revalidatePath('/returns');
-    revalidatePath(`/returns/${input.returnId}`);
     revalidatePath('/inventory');
-    return actionOk(undefined, 'Inspection recorded — stock and the sales-return journal updated.');
+    revalidatePath('/orders');
+    revalidatePath(`/orders/${result.orderId}`);
+    revalidatePath(`/returns/${input.returnId}`);
+    return actionOk({ receiptId: result.receiptId }, 'Physical return received and stock disposition recorded.');
   });
 }
 
@@ -121,6 +120,7 @@ export async function createRefundAction(raw: unknown): Promise<ActionResult<{ r
     const input = z
       .object({
         orderId: z.string().min(1),
+        requestKey: z.string().min(8).max(80),
         returnId: z.string().optional().nullable(),
         amount: money,
         method: z.enum(['CASH', 'BKASH', 'NAGAD', 'BANK_TRANSFER', 'STORE_CREDIT', 'MANUAL']),
@@ -131,6 +131,9 @@ export async function createRefundAction(raw: unknown): Promise<ActionResult<{ r
       })
       .parse(raw);
 
+    const order = await prisma.order.findUnique({ where: { id: input.orderId }, select: { storeId: true } });
+    if (!order) throw AppError.notFound('Order not found.');
+    assertStoreAccess(session, order.storeId);
     const canException = hasPermission(session, 'returns.refund_exception');
     if (input.exceptionReason && !canException) {
       throw AppError.forbidden('Your role cannot authorise refunds above the eligible amount.');
@@ -140,6 +143,7 @@ export async function createRefundAction(raw: unknown): Promise<ActionResult<{ r
       session,
       {
         orderId: input.orderId,
+        requestKey: input.requestKey,
         returnId: input.returnId ?? undefined,
         amount: input.amount,
         method: input.method,
@@ -151,8 +155,9 @@ export async function createRefundAction(raw: unknown): Promise<ActionResult<{ r
     );
     revalidatePath('/returns');
     revalidatePath(`/orders/${input.orderId}`);
+    if (input.returnId) revalidatePath(`/returns/${input.returnId}`);
     return actionOk(
-      { reference: result.reference, isException: !!input.exceptionReason },
+      { reference: result.reference, isException: result.isException },
       input.payImmediately ? `Refund ${result.reference} paid.` : `Refund ${result.reference} approved and pending payment.`,
     );
   });
@@ -161,9 +166,15 @@ export async function createRefundAction(raw: unknown): Promise<ActionResult<{ r
 export async function payRefundAction(refundId: string): Promise<ActionResult> {
   return runAction(async () => {
     const session = await requirePermission('returns.refund');
+    const refund = await prisma.refund.findUnique({ where: { id: refundId }, select: { orderId: true, returnId: true } });
+    if (!refund) throw AppError.notFound('Refund not found.');
+    const order = await prisma.order.findUnique({ where: { id: refund.orderId }, select: { storeId: true } });
+    if (!order) throw AppError.notFound('Order not found.');
+    assertStoreAccess(session, order.storeId);
     await payRefund(session, refundId);
     revalidatePath('/returns');
-    revalidatePath('/returns');
+    revalidatePath(`/orders/${refund.orderId}`);
+    if (refund.returnId) revalidatePath(`/returns/${refund.returnId}`);
     return actionOk(undefined, 'Refund marked paid.');
   });
 }
@@ -171,11 +182,12 @@ export async function payRefundAction(refundId: string): Promise<ActionResult> {
 /** Order search used by the "new return" flow. */
 export async function searchOrderForReturn(query: string): Promise<ActionResult<Array<{ id: string; orderNumber: string; customerName: string; status: string; grandTotal: string }>>> {
   return runAction(async () => {
-    await requirePermission('returns.manage');
+    const session = await requirePermission('returns.initiate');
     if (query.trim().length < 2) return actionOk([]);
     const orders = await prisma.order.findMany({
       where: {
-        status: { in: ['DELIVERED', 'PARTIALLY_DELIVERED', 'DISPATCHED'] },
+        status: { in: ['DELIVERED', 'PARTIALLY_DELIVERED'] },
+        ...(session.canAccessAllStores ? {} : { storeId: { in: session.accessibleStoreIds } }),
         OR: [{ orderNumber: { contains: query } }, { customerPhone: { contains: query } }, { customerName: { contains: query } }],
       },
       take: 10,
@@ -183,59 +195,5 @@ export async function searchOrderForReturn(query: string): Promise<ActionResult<
       select: { id: true, orderNumber: true, customerName: true, status: true, grandTotal: true },
     });
     return actionOk(orders.map((order) => ({ ...order, grandTotal: String(order.grandTotal), status: order.status as string })));
-  });
-}
-
-/**
- * Exchange: the customer hands back item(s) and takes different item(s) in the same visit.
- *
- * Both halves move through the inventory service inside one transaction, so a failure cannot
- * leave the returned unit back in stock while the replacement never left. The charge and the
- * price difference are computed by the service — the form only previews them.
- */
-export async function createExchangeAction(
-  raw: unknown,
-): Promise<ActionResult<{ exchangeId: string; reference: string; priceDifference: string }>> {
-  return runAction(async () => {
-    // An exchange writes off the returned unit's cost and hands out new stock, so it needs the
-    // exchange permission on top of being allowed to work returns at all.
-    const session = await requirePermission(['returns.manage', 'exchanges.manage']);
-    const input = z
-      .object({
-        orderId: z.string().min(1),
-        reason: z.string().trim().min(5, 'Describe the reason for the exchange').max(400),
-        notes: z.string().trim().max(2000).optional().nullable(),
-        returnedItems: z.array(z.object({ orderItemId: z.string().min(1), quantity: qty })).min(1, 'Choose what is coming back'),
-        newItems: z.array(z.object({ variantId: z.string().min(1), quantity: qty })).min(1, 'Choose what is going out'),
-        exchangeCharge: z
-          .union([z.string(), z.number()])
-          .optional()
-          .nullable()
-          .transform((value) => (value === null || value === undefined || value === '' ? '0' : String(value))),
-        chargeReason: z.string().trim().max(200).optional().nullable(),
-      })
-      .parse(raw);
-
-    const result = await createExchange(session, {
-      orderId: input.orderId,
-      reason: input.reason,
-      notes: input.notes ?? undefined,
-      returnedItems: input.returnedItems,
-      newItems: input.newItems,
-      exchangeCharge: input.exchangeCharge,
-      chargeReason: input.chargeReason ?? undefined,
-    });
-
-    revalidatePath('/returns');
-    revalidatePath('/returns/exchanges');
-    revalidatePath(`/orders/${input.orderId}`);
-    return actionOk(
-      { exchangeId: result.exchangeId, reference: result.reference, priceDifference: result.priceDifference.toFixed(2) },
-      `Exchange ${result.reference} completed — ${
-        result.priceDifference.isNegative()
-          ? `refund ${result.priceDifference.abs().toFixed(2)} to the customer`
-          : `collect ${result.priceDifference.toFixed(2)} from the customer`
-      }.`,
-    );
   });
 }

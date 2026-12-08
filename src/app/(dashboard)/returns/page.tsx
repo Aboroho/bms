@@ -26,7 +26,7 @@ export default async function ReturnsPage({
   const session = await requirePermission('returns.view');
   const params = await searchParams;
   const page = getInt(params, 'page', 1, { min: 1 });
-  const status = getEnum(params, 'status', ['REQUESTED', 'APPROVED', 'IN_TRANSIT', 'RECEIVED', 'INSPECTED', 'COMPLETED', 'REJECTED'] as const);
+  const status = getEnum(params, 'status', ['REQUESTED', 'APPROVED', 'IN_TRANSIT', 'RECEIVED', 'INSPECTED', 'COMPLETED', 'REJECTED', 'CANCELLED'] as const);
 
   const storeIds = session.canAccessAllStores ? undefined : session.accessibleStoreIds;
   const where = {
@@ -44,7 +44,7 @@ export default async function ReturnsPage({
       include: {
         order: { select: { orderNumber: true, id: true } },
         customer: { select: { name: true, phone: true } },
-        items: { select: { quantity: true, refundAmount: true, inspectionResult: true } },
+        items: { select: { quantity: true, refundAmount: true, physicallyReceivedQuantity: true } },
         refunds: { select: { amount: true, status: true } },
       },
     }),
@@ -61,16 +61,18 @@ export default async function ReturnsPage({
     <div className="space-y-4">
       <PageHeader
         title="Returns & exchanges"
-        description="Returns are only restocked after inspection — good units back to saleable, damaged units written off."
+        description="Return Processing does not change stock. Physical receipt requires immediate Sellable, Damaged or Non-Sellable disposition."
         breadcrumbs={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Returns' }]}
         actions={
-          hasPermission(session, 'returns.manage') ? (
+          hasPermission(session, 'returns.initiate') ? (
             <div className="flex gap-2">
-              <Button asChild size="sm" variant="outline">
-                <Link href="/returns/exchanges/new">
-                  <ArrowLeftRight className="size-4" /> New exchange
-                </Link>
-              </Button>
+              {hasPermission(session, 'orders.create') ? (
+                <Button asChild size="sm" variant="outline">
+                  <Link href="/returns/exchanges/new">
+                    <ArrowLeftRight className="size-4" /> New exchange
+                  </Link>
+                </Button>
+              ) : null}
               <Button asChild size="sm">
                 <Link href="/returns/new">
                   <Plus className="size-4" /> New return
@@ -85,7 +87,7 @@ export default async function ReturnsPage({
         {[
           { label: 'Awaiting approval', value: 'REQUESTED' },
           { label: 'Awaiting receipt', value: 'APPROVED' },
-          { label: 'To inspect', value: 'RECEIVED' },
+          { label: 'Partially received', value: 'RECEIVED' },
           { label: 'Completed', value: 'COMPLETED' },
         ].map((tab) => (
           <Link
@@ -114,7 +116,7 @@ export default async function ReturnsPage({
           <FilterSelect
             paramName="status"
             placeholder="All statuses"
-            options={['REQUESTED', 'APPROVED', 'IN_TRANSIT', 'RECEIVED', 'INSPECTED', 'COMPLETED', 'REJECTED'].map((value) => ({
+            options={['REQUESTED', 'APPROVED', 'IN_TRANSIT', 'RECEIVED', 'INSPECTED', 'COMPLETED', 'REJECTED', 'CANCELLED'].map((value) => ({
               value,
               label: value.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()),
             }))}
@@ -127,9 +129,9 @@ export default async function ReturnsPage({
           <EmptyState
             icon={Undo2}
             title={status ? 'No returns in this state' : 'No returns yet'}
-            description="Create a return from a delivered order. Nothing is restocked until the item is inspected."
+            description="Start from the original delivered order. Nothing is restocked until physical receipt and disposition are recorded."
             action={
-              hasPermission(session, 'returns.manage') ? (
+              hasPermission(session, 'returns.initiate') ? (
                 <Button asChild size="sm">
                   <Link href="/returns/new">Record a return</Link>
                 </Button>
@@ -156,7 +158,7 @@ export default async function ReturnsPage({
                   .filter((refund) => ['PAID', 'APPROVED', 'PENDING'].includes(refund.status))
                   .reduce((acc, refund) => acc + Number(refund.amount), 0);
                 const units = record.items.reduce((acc, item) => acc + Number(item.quantity), 0);
-                const uninspected = record.items.filter((item) => item.inspectionResult === 'PENDING').length;
+                const outstanding = record.items.filter((item) => item.physicallyReceivedQuantity.lessThan(item.quantity)).length;
                 return (
                   <TableRow key={record.id}>
                     <TableCell>
@@ -181,8 +183,8 @@ export default async function ReturnsPage({
                     <TableCell>
                       <div className="flex flex-col items-start gap-0.5">
                         <StatusBadge status={record.status} />
-                        {record.status === 'RECEIVED' && uninspected > 0 ? (
-                          <span className="text-2xs text-warning">{uninspected} to inspect</span>
+                        {record.status === 'RECEIVED' && outstanding > 0 ? (
+                          <span className="text-2xs text-warning">{outstanding} line(s) awaiting receipt</span>
                         ) : null}
                       </div>
                     </TableCell>

@@ -55,6 +55,15 @@ function parseTables(sql) {
     }
     tables.set(name, cols);
   }
+  // Incremental migrations add columns with ALTER TABLE ... ADD COLUMN. Include those in
+  // the same model map so schema/SQL verification also covers upgrades, not only fresh installs.
+  const addColumnRe = /ALTER TABLE\s+`([^`]+)`\s+ADD COLUMN\s+`([^`]+)`\s+([A-Za-z]+(?:\([\d,\s]+\))?)([^;]*);/g;
+  while ((m = addColumnRe.exec(sql))) {
+    const [, tableName, colName, type, rest] = m;
+    const cols = tables.get(tableName);
+    if (!cols) continue;
+    cols.set(colName, { type: type.toUpperCase(), notNull: /NOT NULL/i.test(rest) });
+  }
   return tables;
 }
 

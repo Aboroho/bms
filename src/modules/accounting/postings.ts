@@ -59,7 +59,7 @@ import { ACC, salesAccountForOrderType, cashAccountForMethod, type AccountCode }
 export interface OrderFinancials {
   orderId: string;
   orderNumber: string;
-  orderType: 'ONLINE' | 'IN_STORE' | 'PREORDER';
+  orderType: 'ONLINE' | 'IN_STORE' | 'PREORDER' | 'EXCHANGE';
   storeId: string;
   entryDate: Date;
   salesAmount: DecimalLike;
@@ -67,6 +67,8 @@ export interface OrderFinancials {
   cogsAmount: DecimalLike;
   isCod: boolean;
   paymentMethodKind?: string | null;
+  /** Optional per-delivery source key for partial deliveries. */
+  sourceId?: string;
   postedById?: string | null;
 }
 
@@ -101,7 +103,7 @@ export async function postDeliveryRecognition(tx: TxClient, input: OrderFinancia
 
   return postJournal(tx, {
     source: 'ORDER_DELIVERY',
-    sourceId: input.orderId,
+    sourceId: input.sourceId ?? input.orderId,
     entryDate: input.entryDate,
     description: `Delivered order ${input.orderNumber}`,
     storeId: input.storeId,
@@ -357,6 +359,8 @@ export async function postSalesReturn(
     restockCost: DecimalLike;
     damagedCost: DecimalLike;
     alreadyPaid: boolean;
+    /** Unique per physical receipt so partial receipts post exactly once each. */
+    sourceId?: string;
     postedById?: string | null;
   },
 ) {
@@ -387,7 +391,7 @@ export async function postSalesReturn(
 
   return postJournal(tx, {
     source: 'SALES_RETURN',
-    sourceId: input.returnId,
+    sourceId: input.sourceId ?? input.returnId,
     entryDate: input.entryDate,
     description: `Sales return ${input.reference} against ${input.orderNumber}`,
     storeId: input.storeId,
@@ -406,6 +410,7 @@ export async function postRefund(
     storeId: string | null;
     entryDate: Date;
     amount: DecimalLike;
+    payableAmount?: DecimalLike;
     method: string;
     postedById?: string | null;
     orderId?: string | null;
@@ -413,7 +418,13 @@ export async function postRefund(
 ) {
   const amount = roundMoney(toDecimal(input.amount));
   if (amount.isZero()) return null;
+  const payable = roundMoney(Decimal.min(amount, toDecimal(input.payableAmount ?? amount)));
+  const exceptionAmount = roundMoney(amount.minus(payable));
   const cashAccount = input.method === 'BKASH' ? ACC.BKASH : input.method === 'NAGAD' ? ACC.NAGAD : input.method === 'BANK_TRANSFER' ? ACC.BANK : ACC.CASH;
+  const lines: JournalLineInput[] = [];
+  if (payable.greaterThan(0)) lines.push({ accountCode: ACC.REFUNDS_PAYABLE, debit: payable, description: `Refund — ${input.reference}` });
+  if (exceptionAmount.greaterThan(0)) lines.push({ accountCode: ACC.SALES_RETURNS, debit: exceptionAmount, description: `Authorised refund exception — ${input.reference}` });
+  lines.push({ accountCode: cashAccount, credit: amount, description: `Refund paid — ${input.reference}` });
   return postJournal(tx, {
     source: 'REFUND',
     sourceId: input.refundId,
@@ -423,10 +434,7 @@ export async function postRefund(
     refundId: input.refundId,
     orderId: input.orderId ?? null,
     postedById: input.postedById,
-    lines: [
-      { accountCode: ACC.REFUNDS_PAYABLE, debit: amount, description: `Refund — ${input.reference}` },
-      { accountCode: cashAccount, credit: amount, description: `Refund paid — ${input.reference}` },
-    ],
+    lines,
   });
 }
 

@@ -10,12 +10,12 @@ export const metadata: Metadata = { title: 'New exchange' };
 export const dynamic = 'force-dynamic';
 
 export default async function NewExchangePage() {
-  await requirePermission(['returns.manage', 'exchanges.manage']);
+  await requirePermission(['orders.create', 'returns.initiate']);
   return (
     <div className="space-y-4">
       <PageHeader
         title="New exchange"
-        description="The customer hands back one item and takes another. Both halves are recorded at once."
+        description="Find the original delivered order, then build a normal-priced exchange order linked to it."
         breadcrumbs={[
           { label: 'Returns', href: '/returns' },
           { label: 'Exchanges', href: '/returns/exchanges' },

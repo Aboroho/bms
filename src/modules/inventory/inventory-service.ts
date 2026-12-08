@@ -31,6 +31,7 @@ export interface InventorySnapshot {
   quantityReserved: Prisma.Decimal;
   quantityInTransit: Prisma.Decimal;
   quantityDamaged: Prisma.Decimal;
+  quantityNonSellable: Prisma.Decimal;
   quantityAwaitingInspection: Prisma.Decimal;
   weightedAvgCost: Prisma.Decimal;
   inventoryValue: Prisma.Decimal;
@@ -45,8 +46,8 @@ const DEADLOCK_RETRIES = 3;
 export async function lockBalance(tx: TxClient, storeId: string, variantId: string): Promise<InventorySnapshot> {
   // Ensure a row exists, then take a row lock. The upsert is safe under concurrency
   // because of the composite unique constraint.
-  await tx.$executeRaw`INSERT INTO inventory_balances (id, storeId, variantId, quantityOnHand, quantityReserved, quantityInTransit, quantityDamaged, quantityAwaitingInspection, weightedAvgCost, inventoryValue, updatedAt, createdAt)
-    VALUES (${crypto.randomUUID()}, ${storeId}, ${variantId}, 0, 0, 0, 0, 0, 0, 0, NOW(3), NOW(3))
+  await tx.$executeRaw`INSERT INTO inventory_balances (id, storeId, variantId, quantityOnHand, quantityReserved, quantityInTransit, quantityDamaged, quantityNonSellable, quantityAwaitingInspection, weightedAvgCost, inventoryValue, updatedAt, createdAt)
+    VALUES (${crypto.randomUUID()}, ${storeId}, ${variantId}, 0, 0, 0, 0, 0, 0, 0, 0, NOW(3), NOW(3))
     ON DUPLICATE KEY UPDATE updatedAt = updatedAt`;
 
   const rows = await tx.$queryRaw<
@@ -58,11 +59,12 @@ export async function lockBalance(tx: TxClient, storeId: string, variantId: stri
       quantityReserved: Prisma.Decimal;
       quantityInTransit: Prisma.Decimal;
       quantityDamaged: Prisma.Decimal;
+      quantityNonSellable: Prisma.Decimal;
       quantityAwaitingInspection: Prisma.Decimal;
       weightedAvgCost: Prisma.Decimal;
       inventoryValue: Prisma.Decimal;
     }>
-  >`SELECT id, storeId, variantId, quantityOnHand, quantityReserved, quantityInTransit, quantityDamaged,
+  >`SELECT id, storeId, variantId, quantityOnHand, quantityReserved, quantityInTransit, quantityDamaged, quantityNonSellable,
            quantityAwaitingInspection, weightedAvgCost, inventoryValue
     FROM inventory_balances
     WHERE storeId = ${storeId} AND variantId = ${variantId}
@@ -78,6 +80,7 @@ export async function lockBalance(tx: TxClient, storeId: string, variantId: stri
     quantityReserved: toDecimal(row.quantityReserved),
     quantityInTransit: toDecimal(row.quantityInTransit),
     quantityDamaged: toDecimal(row.quantityDamaged),
+    quantityNonSellable: toDecimal(row.quantityNonSellable),
     quantityAwaitingInspection: toDecimal(row.quantityAwaitingInspection),
     weightedAvgCost: toDecimal(row.weightedAvgCost),
     inventoryValue: toDecimal(row.inventoryValue),
@@ -147,6 +150,7 @@ async function persistBalance(
     quantityReserved: Prisma.Decimal;
     quantityInTransit?: Prisma.Decimal;
     quantityDamaged?: Prisma.Decimal;
+    quantityNonSellable?: Prisma.Decimal;
     quantityAwaitingInspection?: Prisma.Decimal;
     weightedAvgCost: Prisma.Decimal;
     inventoryValue: Prisma.Decimal;
@@ -158,6 +162,7 @@ async function persistBalance(
     throw AppError.conflict('Reserved quantity cannot exceed on-hand quantity.');
   }
   if ((data.quantityDamaged ?? new Decimal(0)).isNegative()) throw AppError.conflict('Damaged quantity cannot be negative.');
+  if ((data.quantityNonSellable ?? new Decimal(0)).isNegative()) throw AppError.conflict('Non-sellable quantity cannot be negative.');
   await tx.inventoryBalance.update({
     where: { id },
     data: {
@@ -165,6 +170,7 @@ async function persistBalance(
       quantityReserved: roundQty(data.quantityReserved),
       ...(data.quantityInTransit ? { quantityInTransit: roundQty(data.quantityInTransit) } : {}),
       ...(data.quantityDamaged ? { quantityDamaged: roundQty(data.quantityDamaged) } : {}),
+      ...(data.quantityNonSellable ? { quantityNonSellable: roundQty(data.quantityNonSellable) } : {}),
       ...(data.quantityAwaitingInspection
         ? { quantityAwaitingInspection: roundQty(data.quantityAwaitingInspection) }
         : {}),
@@ -236,6 +242,54 @@ export async function receiveStock(tx: TxClient, input: ReceiveInput) {
   });
 
   return { quantityAfter: newQuantity, unitCost: newUnitCost, inventoryValue: newValue };
+}
+
+/** Receive a physical return into a non-sellable bin without increasing available stock. */
+export async function receiveNonSellableStock(
+  tx: TxClient,
+  input: {
+    storeId: string;
+    variantId: string;
+    quantity: DecimalLike;
+    unitCost: DecimalLike;
+    disposition: 'DAMAGED' | 'NON_SELLABLE';
+    returnId: string;
+    reference: string;
+    performedById?: string;
+  },
+) {
+  const balance = await lockBalance(tx, input.storeId, input.variantId);
+  const qty = roundQty(toDecimal(input.quantity));
+  if (qty.lessThanOrEqualTo(0)) throw AppError.validation('Received quantity must be greater than zero.');
+  const damaged = input.disposition === 'DAMAGED';
+  const before = damaged ? balance.quantityDamaged : balance.quantityNonSellable;
+  const after = before.plus(qty);
+  await persistBalance(tx, balance.id, {
+    quantityOnHand: balance.quantityOnHand,
+    quantityReserved: balance.quantityReserved,
+    quantityDamaged: damaged ? after : balance.quantityDamaged,
+    quantityNonSellable: damaged ? balance.quantityNonSellable : after,
+    weightedAvgCost: balance.weightedAvgCost,
+    inventoryValue: balance.inventoryValue,
+  });
+  await writeMovement(tx, {
+    storeId: input.storeId,
+    variantId: input.variantId,
+    type: 'RETURN_DAMAGED',
+    fromBin: 'AWAITING_INSPECTION',
+    toBin: damaged ? 'DAMAGED' : 'NON_SELLABLE',
+    quantity: qty,
+    unitCost: input.unitCost,
+    totalCost: roundMoney(toDecimal(input.unitCost).times(qty)),
+    quantityBefore: before,
+    quantityAfter: after,
+    returnId: input.returnId,
+    referenceType: 'return',
+    referenceId: input.returnId,
+    notes: `${input.reference} — ${input.disposition === 'DAMAGED' ? 'Damaged' : 'Non-sellable'} physical return`,
+    performedById: input.performedById,
+  });
+  return { quantityAfter: after };
 }
 
 // ---------------------------------------------------------------------------------

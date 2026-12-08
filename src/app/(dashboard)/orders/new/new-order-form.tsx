@@ -1,11 +1,11 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
-import { AlertCircle, Check, ShoppingBag, UserPlus } from 'lucide-react';
+import { AlertCircle, Check, ShoppingBag, Undo2, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input, Select, Textarea } from '@/components/ui/input';
@@ -13,8 +13,23 @@ import { Label } from '@/components/ui/label';
 import { Alert } from '@/components/ui/alert';
 import { ProductPicker, type PickerLine } from '@/components/forms/product-picker';
 import { CustomerPicker, type SelectedCustomer } from '@/components/forms/customer-picker';
-import { orderFormSchema, createOrderAction, type OrderFormValues } from '@/server/actions/order-actions';
+import { orderFormSchema, createOrderAction, createExchangeOrderAction, type OrderFormValues } from '@/server/actions/order-actions';
 import { formatMoney } from '@/lib/formatting/money';
+
+export interface ExchangeOrderContext {
+  id: string;
+  orderNumber: string;
+  customerId: string | null;
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string | null;
+  shippingAddress: string | null;
+  shippingArea: string | null;
+  shippingCity: string | null;
+  shippingDistrict: string | null;
+  shippingPostcode: string | null;
+  lines: Array<{ orderItemId: string; productName: string; sku: string; attributes: string | null; eligibleQuantity: string }>;
+}
 
 interface Props {
   stores: Array<{ id: string; name: string; code: string }>;
@@ -23,6 +38,7 @@ interface Props {
   defaultStoreId: string;
   canDiscount: boolean;
   canCreateCustomer: boolean;
+  exchange?: ExchangeOrderContext | null;
 }
 
 const EMPTY: OrderFormValues = {
@@ -45,15 +61,28 @@ const EMPTY: OrderFormValues = {
   deliveryCharge: '0',
   internalNotes: '',
   customerNotes: '',
-  confirmImmediately: true,
+  confirmImmediately: false,
 };
 
-export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, canCreateCustomer }: Props) {
+export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, canCreateCustomer, exchange }: Props) {
   const router = useRouter();
   const [lines, setLines] = useState<PickerLine[]>([]);
-  const [customer, setCustomer] = useState<SelectedCustomer | null>(null);
+  const [customer, setCustomer] = useState<SelectedCustomer | null>(exchange?.customerId ? {
+    id: exchange.customerId,
+    name: exchange.customerName,
+    phone: exchange.customerPhone,
+    email: exchange.customerEmail,
+    addressLine: exchange.shippingAddress,
+    area: exchange.shippingArea,
+    city: exchange.shippingCity,
+    district: exchange.shippingDistrict,
+    postcode: exchange.shippingPostcode,
+  } : null);
+  const [returnedQuantities, setReturnedQuantities] = useState<Record<string, string>>({});
+  const [exchangeReason, setExchangeReason] = useState('');
   const [serverError, setServerError] = useState<string | null>(null);
-  const [submitIntent, setSubmitIntent] = useState<'confirm' | 'draft'>('confirm');
+  const [submitIntent, setSubmitIntent] = useState<'confirm' | 'pending' | 'draft'>('pending');
+  const requestKey = useRef('');
 
   const {
     register,
@@ -63,7 +92,22 @@ export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, ca
     formState: { errors, isSubmitting },
   } = useForm<OrderFormValues>({
     resolver: zodResolver(orderFormSchema),
-    defaultValues: { ...EMPTY, storeId: defaultStoreId },
+    defaultValues: {
+      ...EMPTY,
+      storeId: defaultStoreId,
+      customerId: exchange?.customerId ?? null,
+      customerName: exchange?.customerName ?? '',
+      customerPhone: exchange?.customerPhone ?? '',
+      customerEmail: exchange?.customerEmail ?? '',
+      shippingAddress: exchange?.shippingAddress ?? '',
+      shippingArea: exchange?.shippingArea ?? '',
+      shippingCity: exchange?.shippingCity ?? '',
+      shippingDistrict: exchange?.shippingDistrict ?? '',
+      shippingPostcode: exchange?.shippingPostcode ?? '',
+      orderType: exchange ? 'EXCHANGE' : 'ONLINE',
+      confirmImmediately: false,
+      saveAsDraft: false,
+    },
   });
 
   const storeId = watch('storeId');
@@ -96,6 +140,28 @@ export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, ca
       setServerError('Add at least one product to the order.');
       return;
     }
+    const returnedItems = Object.entries(returnedQuantities)
+      .filter(([, quantity]) => Number(quantity) > 0)
+      .map(([orderItemId, quantity]) => ({ orderItemId, quantity }));
+    if (exchange && returnedItems.length === 0) {
+      setServerError('Select at least one delivered quantity from the original order.');
+      return;
+    }
+    if (exchange) {
+      for (const line of exchange.lines) {
+        const raw = returnedQuantities[line.orderItemId] ?? '';
+        if (!raw) continue;
+        const quantity = Number(raw);
+        if (!/^\d+(\.\d{1,3})?$/.test(raw) || quantity <= 0 || quantity > Number(line.eligibleQuantity)) {
+          setServerError(`Enter an exchange quantity between 0 and ${line.eligibleQuantity} for ${line.sku}.`);
+          return;
+        }
+      }
+    }
+    if (exchange && exchangeReason.trim().length < 5) {
+      setServerError('Describe the reason for the exchange.');
+      return;
+    }
 
     const payload = {
       ...values,
@@ -109,9 +175,19 @@ export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, ca
         manualUnitPrice: line.manualUnitPrice || null,
       })),
       confirmImmediately: submitIntent === 'confirm',
+      saveAsDraft: submitIntent === 'draft',
     };
 
-    const result = await createOrderAction(payload);
+    if (!requestKey.current) requestKey.current = crypto.randomUUID();
+    const result = exchange
+      ? await createExchangeOrderAction({
+          ...payload,
+          requestKey: requestKey.current,
+          originalOrderId: exchange.id,
+          reason: exchangeReason,
+          returnedItems,
+        })
+      : await createOrderAction(payload);
     if (!result.ok) {
       setServerError(result.message);
       toast.error(result.message);
@@ -124,6 +200,40 @@ export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, ca
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="grid gap-4 lg:grid-cols-3" noValidate>
       <div className="space-y-4 lg:col-span-2">
+        {exchange ? (
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-1.5"><Undo2 className="size-4" /> Original order {exchange.orderNumber}</CardTitle>
+              <CardDescription>Only eligible delivered quantities can be exchanged. They enter Return Processing; no stock is added yet.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {exchange.lines.map((line) => (
+                <div key={line.orderItemId} className="flex flex-wrap items-center gap-3 rounded-md border p-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium">{line.productName}</p>
+                    <p className="text-2xs text-muted-foreground">{line.sku}{line.attributes ? ` · ${line.attributes}` : ''} · {line.eligibleQuantity} eligible</p>
+                  </div>
+                  <Input
+                    value={returnedQuantities[line.orderItemId] ?? ''}
+                    onChange={(event) => setReturnedQuantities({ ...returnedQuantities, [line.orderItemId]: event.target.value.replace(/[^\d.]/g, '') })}
+                    className="h-8 w-24 text-right tabular"
+                    inputMode="decimal"
+                    type="number"
+                    min="0"
+                    max={Number(line.eligibleQuantity)}
+                    step="0.001"
+                    placeholder="0"
+                    aria-label={`Exchange quantity for ${line.productName}`}
+                  />
+                  <Button type="button" variant="outline" size="sm" onClick={() => setReturnedQuantities({ ...returnedQuantities, [line.orderItemId]: line.eligibleQuantity })}>All</Button>
+                </div>
+              ))}
+              <Field label="Exchange reason" required error={exchangeReason.length > 0 && exchangeReason.trim().length < 5 ? 'Enter at least 5 characters' : undefined}>
+                <Input value={exchangeReason} onChange={(event) => setExchangeReason(event.target.value)} placeholder="Wrong size, changed colour…" />
+              </Field>
+            </CardContent>
+          </Card>
+        ) : null}
         <Card>
           <CardHeader>
             <CardTitle>Products</CardTitle>
@@ -220,10 +330,11 @@ export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, ca
             </Field>
 
             <Field label="Order type">
-              <Select {...register('orderType')}>
+              <Select {...register('orderType')} disabled={!!exchange}>
                 <option value="ONLINE">Online delivery</option>
                 <option value="IN_STORE">In store / counter</option>
                 <option value="PREORDER">Pre-order</option>
+                {exchange ? <option value="EXCHANGE">Exchange</option> : null}
               </Select>
             </Field>
 
@@ -302,15 +413,25 @@ export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, ca
               <Button
                 type="submit"
                 className="w-full"
-                loading={isSubmitting && submitIntent === 'confirm'}
+                loading={isSubmitting && submitIntent === 'pending'}
                 disabled={lines.length === 0}
-                onClick={() => setSubmitIntent('confirm')}
+                onClick={() => setSubmitIntent('pending')}
               >
-                <Check className="size-4" /> Confirm order
+                <Check className="size-4" /> Create pending order
               </Button>
               <Button
                 type="submit"
                 variant="outline"
+                className="w-full"
+                loading={isSubmitting && submitIntent === 'confirm'}
+                disabled={lines.length === 0}
+                onClick={() => setSubmitIntent('confirm')}
+              >
+                Create & confirm now
+              </Button>
+              <Button
+                type="submit"
+                variant="ghost"
                 className="w-full"
                 loading={isSubmitting && submitIntent === 'draft'}
                 disabled={lines.length === 0}
@@ -319,7 +440,7 @@ export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, ca
                 Save as draft
               </Button>
               <p className="text-center text-2xs text-muted-foreground">
-                Confirming reserves stock. If any line is short the order is placed on hold and allocated later.
+                New orders start Pending. Confirming reserves stock; shortages place the order On Hold.
               </p>
             </div>
           </CardContent>

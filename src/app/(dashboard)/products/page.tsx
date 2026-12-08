@@ -115,6 +115,7 @@ export default async function ProductsPage({
       variants: product.variants.map((variant) => ({
         id: variant.id,
         sku: variant.sku,
+        barcode: variant.barcode,
         name: variant.name,
         attributes: variant.attributes.map((a) => `${a.attribute.name}: ${a.value}`).join(', '),
         price: String(variant.priceOverride ?? product.basePrice),

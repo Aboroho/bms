@@ -76,6 +76,9 @@ export function ProductForm({
   const [uploading, setUploading] = useState(false);
   const [imageUrl, setImageUrl] = useState('');
   const [serverError, setServerError] = useState<string | null>(null);
+  const editedSkus = useRef(new Set<number>());
+  const editedBarcodes = useRef(new Set<number>());
+  const existingVariantCount = useRef(initial?.variants?.length ?? 0);
 
   const {
     register,
@@ -112,12 +115,16 @@ export function ProductForm({
   const basePrice = watch('basePrice');
   const baseDiscountPrice = watch('baseDiscountPrice');
 
-  // A single-variant product reuses the product SKU so the catalogue has one identifier.
+  // Generate editable identifiers for new variants. Once an operator types into a field,
+  // automatic changes stop so their explicit value is never overwritten.
   useEffect(() => {
-    if (!hasVariants && !initial?.id) {
-      setValue('variants.0.sku', productSku ?? '');
+    if (!productSku) return;
+    for (let index = existingVariantCount.current; index < variants.length; index++) {
+      const generatedSku = hasVariants ? `${productSku}-${index + 1}` : productSku;
+      if (!editedSkus.current.has(index)) setValue(`variants.${index}.sku`, generatedSku);
+      if (!editedBarcodes.current.has(index)) setValue(`variants.${index}.barcode`, `${generatedSku}-B`);
     }
-  }, [hasVariants, productSku, setValue, initial?.id]);
+  }, [hasVariants, productSku, variants.length, setValue, initial?.id]);
 
   const onUpload = async (file: File) => {
     setUploading(true);
@@ -273,7 +280,7 @@ export function ProductForm({
             <div className="space-y-1">
               <CardTitle>Variants</CardTitle>
               <CardDescription>
-                {hasVariants ? 'Each variant is priced and stocked separately.' : 'Single-variant product — the SKU defaults to the product SKU.'}
+                {hasVariants ? 'Each variant is priced and stocked separately. SKU and barcode are generated and remain editable.' : 'Single-variant product — SKU and barcode default from the product SKU and remain editable.'}
               </CardDescription>
             </div>
             <label className="flex items-center gap-2 text-xs">
@@ -299,7 +306,7 @@ export function ProductForm({
                 <div className="grid gap-2 sm:grid-cols-2">
                   <Field label="Variant SKU" required>
                     <Input
-                      {...register(`variants.${index}.sku`, { required: true })}
+                      {...register(`variants.${index}.sku`, { required: true, onChange: () => editedSkus.current.add(index) })}
                       placeholder={index === 0 && !hasVariants ? 'matches product SKU' : 'e.g. PNJ-001-RED-M'}
                       className="font-mono"
                     />
@@ -317,7 +324,7 @@ export function ProductForm({
                     <Input {...register(`variants.${index}.costOverride`)} inputMode="decimal" placeholder="inherits" />
                   </Field>
                   <Field label="Barcode">
-                    <Input {...register(`variants.${index}.barcode`)} placeholder="optional" className="font-mono" />
+                    <Input {...register(`variants.${index}.barcode`, { onChange: () => editedBarcodes.current.add(index) })} placeholder="automatic, editable" className="font-mono" />
                   </Field>
                 </div>
 

@@ -5,18 +5,15 @@ import { PageHeader } from '@/components/shared/page-header';
 import { SearchInput } from '@/components/shared/search-input';
 import { FilterSelect } from '@/components/shared/filter-select';
 import { Pagination } from '@/components/shared/pagination';
-import { Money } from '@/components/shared/money';
-import { StatusBadge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { ORDER_STATUSES } from '@/modules/orders/status-machine';
-import { formatStamp } from '@/lib/formatting/date';
 import { DEFAULT_PAGE_SIZE, getEnum, getInt, getString, pageToSkip } from '@/lib/http/params';
 import type { Prisma } from '@prisma/client';
+import { OrderTable, type OrderListRow } from '@/components/orders/order-table';
 
 export const metadata: Metadata = { title: 'Orders' };
 export const dynamic = 'force-dynamic';
@@ -49,10 +46,11 @@ export default async function OrdersPage({
   const status = getEnum(params, 'status', ORDER_STATUSES as readonly string[]);
   const paymentStatus = getEnum(params, 'payment', PAYMENT_FILTERS);
   const inventoryStatus = getEnum(params, 'inventory', INVENTORY_FILTERS);
-  const orderType = getEnum(params, 'type', ['ONLINE', 'IN_STORE', 'PREORDER'] as const);
+  const orderType = getEnum(params, 'type', ['ONLINE', 'IN_STORE', 'PREORDER', 'EXCHANGE'] as const);
   const storeFilter = getString(params, 'store');
   const from = getString(params, 'from');
   const to = getString(params, 'to');
+  const sort = getEnum(params, 'sort', ['newest', 'oldest', 'total_desc', 'total_asc'] as const) ?? 'newest';
 
   const storeIds = session.canAccessAllStores
     ? undefined
@@ -89,7 +87,7 @@ export default async function OrdersPage({
     prisma.order.count({ where }),
     prisma.order.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: sort === 'oldest' ? { createdAt: 'asc' } : sort === 'total_desc' ? { grandTotal: 'desc' } : sort === 'total_asc' ? { grandTotal: 'asc' } : { createdAt: 'desc' },
       skip: pageToSkip(page, pageSize),
       take: pageSize,
       select: {
@@ -104,10 +102,17 @@ export default async function OrdersPage({
         orderType: true,
         grandTotal: true,
         paidTotal: true,
+        expectedCod: true,
+        actualCodCollected: true,
+        shippingAddress: true,
+        shippingArea: true,
+        shippingCity: true,
         createdAt: true,
         deliveredAt: true,
         store: { select: { name: true, code: true } },
-        _count: { select: { items: true } },
+        _count: { select: { items: true, returnRecords: true } },
+        items: { select: { id: true, productName: true, sku: true, attributesSnapshot: true, quantity: true, lineTotal: true, statusPortions: { select: { quantity: true, status: true, statusSource: true } } } },
+        referenceOrder: { select: { id: true, orderNumber: true } },
         consignment: { select: { trackingCode: true, provider: true, state: true } },
       },
     }),
@@ -121,9 +126,43 @@ export default async function OrdersPage({
   const countMap = new Map(counts.map((c) => [c.status, c._count._all]));
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
 
-  const statusOptions = ORDER_STATUSES.filter((value) => value !== 'DRAFT' || countMap.has(value)).map((value) => ({
+  const statusOptions = ORDER_STATUSES.filter((value) => !['DRAFT', 'PENDING'].includes(value) || countMap.has(value)).map((value) => ({
     value,
     label: `${value.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())} (${countMap.get(value) ?? 0})`,
+  }));
+
+  const orderRows: OrderListRow[] = orders.map((order) => ({
+    id: order.id,
+    orderNumber: order.orderNumber,
+    customerName: order.customerName,
+    customerPhone: order.customerPhone,
+    status: order.status,
+    paymentStatus: order.paymentStatus,
+    inventoryStatus: order.inventoryStatus,
+    orderType: order.orderType,
+    grandTotal: order.grandTotal.toString(),
+    paidTotal: order.paidTotal.toString(),
+    expectedCod: order.expectedCod.toString(),
+    actualCodCollected: order.actualCodCollected.toString(),
+    createdAt: order.createdAt.toISOString(),
+    deliveredAt: order.deliveredAt?.toISOString() ?? null,
+    shippingAddress: order.shippingAddress,
+    shippingArea: order.shippingArea,
+    shippingCity: order.shippingCity,
+    store: order.store,
+    itemCount: order._count.items,
+    returnCount: order._count.returnRecords,
+    referenceOrder: order.referenceOrder,
+    consignment: order.consignment,
+    items: order.items.map((item) => ({
+      id: item.id,
+      productName: item.productName,
+      sku: item.sku,
+      attributesSnapshot: item.attributesSnapshot,
+      quantity: item.quantity.toString(),
+      lineTotal: item.lineTotal.toString(),
+      statusPortions: item.statusPortions.map((portion) => ({ quantity: portion.quantity.toString(), status: portion.status, statusSource: portion.statusSource })),
+    })),
   }));
 
   return (
@@ -155,9 +194,11 @@ export default async function OrdersPage({
       <div className="flex flex-wrap items-center gap-2">
         {[
           { label: 'All', value: undefined, count: Array.from(countMap.values()).reduce((a, b) => a + b, 0) },
+          { label: 'Pending', value: 'PENDING', count: countMap.get('PENDING') ?? 0 },
           { label: 'On hold', value: 'ON_HOLD', count: countMap.get('ON_HOLD') ?? 0 },
           { label: 'Confirmed', value: 'CONFIRMED', count: countMap.get('CONFIRMED') ?? 0 },
           { label: 'Dispatched', value: 'DISPATCHED', count: countMap.get('DISPATCHED') ?? 0 },
+          { label: 'Partially delivered', value: 'PARTIALLY_DELIVERED', count: countMap.get('PARTIALLY_DELIVERED') ?? 0 },
           { label: 'Delivered', value: 'DELIVERED', count: countMap.get('DELIVERED') ?? 0 },
           { label: 'Cancelled', value: 'CANCELLED', count: countMap.get('CANCELLED') ?? 0 },
         ].map((tab) => {
@@ -207,8 +248,20 @@ export default async function OrdersPage({
               { value: 'ONLINE', label: 'Online' },
               { value: 'IN_STORE', label: 'In store' },
               { value: 'PREORDER', label: 'Pre-order' },
+              { value: 'EXCHANGE', label: 'Exchange' },
             ]}
             className="w-[130px]"
+          />
+          <FilterSelect
+            paramName="sort"
+            placeholder="Newest first"
+            options={[
+              { value: 'newest', label: 'Newest first' },
+              { value: 'oldest', label: 'Oldest first' },
+              { value: 'total_desc', label: 'Highest total' },
+              { value: 'total_asc', label: 'Lowest total' },
+            ]}
+            className="w-[150px]"
           />
         </div>
 
@@ -230,78 +283,7 @@ export default async function OrdersPage({
             }
           />
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Order</TableHead>
-                <TableHead>Customer</TableHead>
-                <TableHead>Store</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Payment</TableHead>
-                <TableHead>Allocation</TableHead>
-                <TableHead>Courier</TableHead>
-                <TableHead className="text-right">Total</TableHead>
-                <TableHead className="text-right">Due</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {orders.map((order) => {
-                const due = Number(order.grandTotal) - Number(order.paidTotal);
-                return (
-                  <TableRow key={order.id}>
-                    <TableCell>
-                      <Link href={`/orders/${order.id}`} className="font-medium text-primary hover:underline">
-                        {order.orderNumber}
-                      </Link>
-                      <span className="block text-2xs text-muted-foreground">
-                        {formatStamp(order.createdAt)}
-                        {order.orderType !== 'ONLINE' ? ` · ${order.orderType === 'IN_STORE' ? 'In store' : 'Pre-order'}` : ''}
-                      </span>
-                    </TableCell>
-                    <TableCell className="max-w-[180px]">
-                      <span className="block truncate">{order.customerName}</span>
-                      <span className="block text-2xs text-muted-foreground">{order.customerPhone}</span>
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{order.store?.code ?? '—'}</TableCell>
-                    <TableCell>
-                      <StatusBadge status={order.status} />
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge status={order.paymentStatus} />
-                    </TableCell>
-                    <TableCell>
-                      <StatusBadge status={order.inventoryStatus} />
-                    </TableCell>
-                    <TableCell>
-                      {order.consignment ? (
-                        <div className="space-y-0.5">
-                          <StatusBadge status={order.consignment.state} />
-                          {order.consignment.trackingCode ? (
-                            <span className="block font-mono text-2xs text-muted-foreground">{order.consignment.trackingCode}</span>
-                          ) : null}
-                        </div>
-                      ) : (
-                        <span className="text-2xs text-muted-foreground">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Money value={order.grandTotal} />
-                      <span className="block text-2xs text-muted-foreground">{order._count.items} line(s)</span>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {due > 0.004 ? (
-                        <span className="tabular font-medium text-warning">
-                          <Money value={due} />
-                        </span>
-                      ) : (
-                        <span className="text-2xs text-muted-foreground">Settled</span>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+          <OrderTable orders={orderRows} />
         )}
 
         {orders.length > 0 ? (
