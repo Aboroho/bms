@@ -11,15 +11,14 @@ export default async function DashboardLayout({ children }: { children: React.Re
   const session = await getAuthContext();
   if (!session) redirect('/login');
 
-  const filterItem = (item: NavItem): NavItem | null => {
-    const children = item.children?.map(filterItem).filter((child): child is NavItem => child !== null) ?? [];
+  const visibleHrefsForItem = (item: NavItem): string[] => {
+    const children = item.children?.flatMap(visibleHrefsForItem) ?? [];
     const allowed = item.permission ? hasPermission(session, item.permission) : true;
-    return allowed || children.length > 0 ? { ...item, children } : null;
+    return allowed || children.length > 0 ? [item.href, ...children] : [];
   };
-  const groups = NAV_GROUPS.map((group) => ({
-    ...group,
-    items: group.items.map(filterItem).filter((item): item is NonNullable<typeof item> => item !== null),
-  })).filter((group) => group.items.length > 0);
+  // Only strings cross into DashboardShell. NavItem.icon is a React component function and
+  // cannot be serialized through the Server Component → Client Component boundary.
+  const visibleNavHrefs = NAV_GROUPS.flatMap((group) => group.items.flatMap(visibleHrefsForItem));
 
   const [stores, notifications, unreadCount] = await Promise.all([
     prisma.store.findMany({
@@ -41,7 +40,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   return (
     <DashboardShell
-      groups={groups}
+      visibleNavHrefs={visibleNavHrefs}
       stores={stores}
       activeStoreId={session.activeStoreId}
       canChooseAllStores={session.canAccessAllStores}

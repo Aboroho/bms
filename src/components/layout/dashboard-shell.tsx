@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { MobileNav } from '@/components/layout/mobile-nav';
 import { SidebarNav } from '@/components/layout/sidebar-nav';
@@ -9,13 +9,13 @@ import { NotificationBell, type NotificationItem } from '@/components/layout/not
 import { UserMenu } from '@/components/layout/user-menu';
 import { GlobalSearch } from '@/components/layout/global-search';
 import { usePathname } from 'next/navigation';
-import { labelForPath, type NavGroup } from '@/lib/navigation';
+import { filterNavigationByHrefs, labelForPath, NAV_GROUPS } from '@/lib/navigation';
 
 const SIDEBAR_STORAGE_KEY = 'roms:sidebar-collapsed';
 
 export function DashboardShell({
   children,
-  groups,
+  visibleNavHrefs,
   stores,
   activeStoreId,
   canChooseAllStores,
@@ -24,7 +24,7 @@ export function DashboardShell({
   user,
 }: {
   children: React.ReactNode;
-  groups: NavGroup[];
+  visibleNavHrefs: string[];
   stores: Array<{ id: string; name: string }>;
   activeStoreId: string | null;
   canChooseAllStores: boolean;
@@ -33,6 +33,7 @@ export function DashboardShell({
   user: { name: string; email: string; roles: string[] };
 }) {
   const pathname = usePathname();
+  const groups = useMemo(() => filterNavigationByHrefs(NAV_GROUPS, visibleNavHrefs), [visibleNavHrefs]);
   const [collapsed, setCollapsed] = useState(false);
 
   useEffect(() => {

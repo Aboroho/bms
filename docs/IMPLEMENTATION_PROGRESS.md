@@ -194,7 +194,7 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
   generation emits expected `PrismaClientInitializationError` messages because this sandbox
   ships stub query-engine files; the build exits zero, but no route has been exercised against
   a live database.
-- `npm test` → **168 tests, 19 files, all green** (pure/unit logic; no database).
+- `npm test` → **170 tests, 19 files, all green** (pure/unit logic; no database).
 - `npm run lint` → **0 problems**, including the client-boundary rules.
 - `npm run verify:all` → schema-SQL check, lint, typecheck and tests all pass.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 78,003 bytes; 824 columns, 121
@@ -217,7 +217,7 @@ files, 13 domain modules, 75 Prisma models.
      (`docs/BUSINESS_RULES.md` §9).
    - The service-level integration tier (real database, transaction rollback per test) is still
      unwritten; `docs/TESTING.md` §4 lists the exact scenarios it must cover.
-2. **Broader automated tests.** 168 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 170 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
    settings declaration + wiring, opening-balance arithmetic, backorder queue selection, owner
    capital direction, payroll accrual/payment direction and net-pay arithmetic, the real posting

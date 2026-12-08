@@ -153,6 +153,26 @@ export function flattenNavigation(groups: NavGroup[]) {
   return groups.flatMap((group) => group.items.flatMap(flatten));
 }
 
+/**
+ * Rebuild the visible navigation in the client from serializable hrefs. Navigation items carry
+ * Lucide component references, which must stay in the client bundle rather than cross the
+ * Server Component → Client Component boundary as props.
+ */
+export function filterNavigationByHrefs(groups: NavGroup[], visibleHrefs: readonly string[]): NavGroup[] {
+  const visible = new Set(visibleHrefs);
+  const filterItem = (item: NavItem): NavItem | null => {
+    const children = item.children?.map(filterItem).filter((child): child is NavItem => child !== null) ?? [];
+    return visible.has(item.href) || children.length > 0 ? { ...item, children } : null;
+  };
+
+  return groups
+    .map((group) => ({
+      ...group,
+      items: group.items.map(filterItem).filter((item): item is NavItem => item !== null),
+    }))
+    .filter((group) => group.items.length > 0);
+}
+
 export function labelForPath(pathname: string) {
   const matching = flattenNavigation(NAV_GROUPS)
     .filter((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))

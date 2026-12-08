@@ -1,7 +1,7 @@
 # Testing
 
 ```bash
-npm test            # vitest run — 168 tests, 19 files, no database
+npm test            # vitest run — 170 tests, 19 files, no database
 npm run typecheck   # tsc --noEmit
 npm run verify:all  # schema SQL + typecheck + tests
 npm run test:watch  # during development
@@ -27,7 +27,7 @@ make its point, it belongs in the integration tier (§4) which is not yet built.
 | `tests/unit/permissions.test.ts` | 14 | ADMIN bypass, "all of" vs "any of" semantics, role matrices, report-store default/denial rules, every role permission exists, and every catalogue permission is checked somewhere in `src` — three are listed as not-yet-enforced rather than silently ignored |
 | `tests/unit/documents.test.ts` | 5 | number format, zero padding past 6 digits, per-scope sequences, yearly reset |
 | `tests/unit/settings.test.ts` | 8 | unique/namespaced keys, valid groups, boolean and numeric defaults parse, safe shipped defaults, every setting is described |
-| `tests/unit/navigation.test.ts` | 7 | every sidebar link resolves to a real `page.tsx`, every declared permission exists, no duplicate routes, mobile bar stays small, and every `revalidatePath` target is a route that exists — it caught a stale `/refunds` target |
+| `tests/unit/navigation.test.ts` | 8 | every sidebar link resolves to a real `page.tsx`, every declared permission exists, no duplicate routes, mobile bar stays small, href-based client filtering retains permitted parent links, and every `revalidatePath` target is a route that exists — it caught a stale `/refunds` target |
 | `tests/unit/settings-wiring.test.ts` | 2 | **every declared policy setting is actually read** by the module that enforces it — a setting nobody reads is a lie in the UI. Reads the source tree; fails if a key loses its reader or moves module |
 | `tests/unit/opening-balances.test.ts` | 5 | opening-boundary equity is derived exactly at paisa precision; a self-balancing set is refused, an insolvent opening debits the owner |
 | `tests/unit/backorder-queue.test.ts` | 6 | the allocation queue serves `ON_HOLD` **and** backordered `CONFIRMED` orders in true age order; tie-break is deterministic; dispatched/reserved orders excluded |
@@ -37,7 +37,7 @@ make its point, it belongs in the integration tier (§4) which is not yet built.
 | `tests/unit/payroll.test.ts` | 7 | runs the **real** `postPayroll` with the journal mocked: accrual is `Dr 5230 / Cr 2100`, payment is `Dr 2100 / Cr 1010` — it caught the original implementation double-debiting salaries on payment |
 | `tests/unit/cash-sessions.test.ts` | 13 | the real `openCashSession` / `closeCashSession` over an in-memory Prisma double: the opening float is not counted twice, a second open drawer is refused, the drawer agreeing posts nothing, a 0.75 difference is tolerance, a shortage is `Dr 5320 / Cr 1010`, an overage is `Dr 1010 / Cr 5320`, and an unexplained material variance is refused without closing the session |
 | `tests/unit/chart-of-accounts.test.ts` | 6 | the seed array itself: no duplicate code (the seed upserts by code, so a duplicate silently overwrites an account's type), every account sits in its conventional numeric block, every account the posting engine maps to exists **and is a system account**, and every group account is undeletable — it caught 5030 being classed as income inside the expense block and six unmapped system accounts |
-| `tests/unit/page-authorization.test.ts` | 8 | reads the page, report and export sources: sidebar routes match their advertised permission (or use the shared report gate), dynamic `[id]` routes and all CSV exports are gated, every report page uses `prepareReport`, restricted report queries scope matched payment lines to assigned stores, and order-detail refunds use the returns permission gate |
+| `tests/unit/page-authorization.test.ts` | 9 | reads page, report, export and layout sources: sidebar routes match their advertised permission (or use the shared report gate), dynamic `[id]` routes and CSV exports are gated, report pages use `prepareReport`, restricted settlement queries scope matched lines, order-detail refunds use the returns permission gate, and only serializable hrefs cross into the client shell |
 | `tests/unit/error-mapping.test.ts` | 7 | user-facing messages survive; database-down becomes "nothing was saved" not an opaque crash; raw SQL/constraint text and PII never reach the client |
 
 ## 3. How to add a test

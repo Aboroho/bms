@@ -127,7 +127,7 @@ Every route in the sidebar exists and is functional:
 | Administration | stores, users, roles & permissions, audit trail, background jobs, settings, notifications, account |
 
 Numbers, not adjectives: **82 dashboard pages, 17 API handlers, 15 server-action files, 75 models,
-168 passing unit tests, `tsc` clean, and a successful sandbox build.** The production build exits zero but logs expected Prisma stub-engine warnings during static generation; real database execution remains unverified.
+170 passing unit tests, `tsc` clean, and a successful sandbox build.** The production build exits zero but logs expected Prisma stub-engine warnings during static generation; real database execution remains unverified.
 
 Deliberately **not** built yet (see `docs/IMPLEMENTATION_PROGRESS.md` §9): PDF documents, and the
 service-level integration tier that needs a real MySQL instance. Every screen named in the
@@ -164,7 +164,7 @@ If you change this system, keep these true:
 ## Testing
 
 ```bash
-npm test            # vitest, 168 tests, no database required
+npm test            # vitest, 170 tests, no database required
 npm run doctor      # preflight: env, Prisma engine, migrations, seed state
 npm run typecheck   # tsc --noEmit
 npm run verify:all  # schema SQL + typecheck + tests

@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { NAV_GROUPS } from '@/lib/navigation';
+import { filterNavigationByHrefs, flattenNavigation, NAV_GROUPS } from '@/lib/navigation';
 import { PERMISSIONS } from '@/lib/permissions/catalogue';
 
 const APP_DIR = path.resolve(__dirname, '../../src/app/(dashboard)');
@@ -43,6 +43,17 @@ describe('navigation', () => {
       expect(group.label.length).toBeGreaterThan(2);
       expect(group.items.length).toBeGreaterThan(0);
     }
+  });
+
+  it('filters navigation by serializable hrefs while retaining parents of visible children', () => {
+    const filtered = filterNavigationByHrefs(NAV_GROUPS, ['/products/categories']);
+    const visibleHrefs = flattenNavigation(filtered).map((item) => item.href);
+
+    expect(visibleHrefs).toContain('/catalog-settings');
+    expect(visibleHrefs).toContain('/products/categories');
+    expect(visibleHrefs).not.toContain('/products/brands');
+    expect(visibleHrefs).not.toContain('/products/attributes');
+    expect(filtered.every((group) => group.items.length > 0)).toBe(true);
   });
 
   it('keeps a small mobile tab bar rather than dumping the whole menu', () => {

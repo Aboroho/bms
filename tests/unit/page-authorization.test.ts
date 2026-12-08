@@ -152,6 +152,16 @@ describe('page authorization', () => {
     expect(actions).toContain("requirePermission('returns.refund')");
   });
 
+  it('passes only serializable navigation hrefs to the client dashboard shell', () => {
+    const layout = readFileSync(path.join(APP_DIR, 'layout.tsx'), 'utf8');
+    const shell = readFileSync(path.resolve(__dirname, '../../src/components/layout/dashboard-shell.tsx'), 'utf8');
+
+    expect(layout).toContain('visibleNavHrefs={visibleNavHrefs}');
+    expect(layout).not.toContain('groups={groups}');
+    expect(shell).toContain('visibleNavHrefs: string[]');
+    expect(shell).toContain('filterNavigationByHrefs(NAV_GROUPS, visibleNavHrefs)');
+  });
+
   it('every permission a page checks is a real catalogue code', () => {
     const catalogue = new Set(Object.keys(PERMISSIONS));
     for (const item of navItems) {
