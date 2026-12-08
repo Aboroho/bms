@@ -137,6 +137,22 @@ for (const model of models) {
 }
 info.push(`foreign keys checked: ${fkCount}`);
 
+// --- 3b. referential actions must be valid SQL keywords
+// (guards against emitting `SETNULL` / `NOACTION` instead of `SET NULL` / `NO ACTION`)
+const VALID_ACTIONS = new Set(['CASCADE', 'SET NULL', 'RESTRICT', 'NO ACTION', 'SET DEFAULT']);
+let actionCount = 0;
+for (const m of combined.matchAll(/ON DELETE\s+([A-Z]+(?:\s+[A-Z]+)?)\s+ON UPDATE\s+([A-Z]+(?:\s+[A-Z]+)?);/gi)) {
+  actionCount++;
+  const onDelete = m[1].toUpperCase();
+  const onUpdate = m[2].toUpperCase();
+  if (!VALID_ACTIONS.has(onDelete)) errors.push(`Invalid ON DELETE action \`${m[1]}\` (expected one of: ${[...VALID_ACTIONS].join(', ')})`);
+  if (!VALID_ACTIONS.has(onUpdate)) errors.push(`Invalid ON UPDATE action \`${m[2]}\` (expected one of: ${[...VALID_ACTIONS].join(', ')})`);
+}
+if (actionCount !== fkCount) {
+  errors.push(`Expected ${fkCount} FK statements with referential actions but found ${actionCount}`);
+}
+info.push(`referential actions checked: ${actionCount}`);
+
 // --- 4. every money column is DECIMAL(14,2) (the documented precision)
 for (const model of models) {
   const table = model.dbName ?? model.name;

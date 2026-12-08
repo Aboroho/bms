@@ -109,6 +109,17 @@ function nativeType(field) {
 }
 
 const quote = (id) => '`' + id + '`';
+
+/**
+ * Render a Prisma referential action (DMMF CamelCase, e.g. `SetNull`,
+ * `NoAction`) as the SQL keyword(s). Never use plain `toUpperCase()` here —
+ * it would emit the invalid `SETNULL` / `NOACTION` instead of the required
+ * `SET NULL` / `NO ACTION`.
+ */
+const referentialAction = (action) =>
+  String(action ?? 'Restrict')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toUpperCase();
 const sqlString = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 
 function enumValues(dmmf, name) {
@@ -281,7 +292,7 @@ export function generateSql(dmmf) {
           .map((c) => quote(c))
           .join(', ')}) REFERENCES ${quote(targetTable)} (${toCols
           .map((c) => quote(c))
-          .join(', ')}) ON DELETE ${onDelete.toUpperCase()} ON UPDATE ${onUpdate.toUpperCase()};`,
+          .join(', ')}) ON DELETE ${referentialAction(onDelete)} ON UPDATE ${referentialAction(onUpdate)};`,
       );
     }
   }
