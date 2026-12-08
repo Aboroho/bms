@@ -48,6 +48,34 @@ export interface NavGroup {
 }
 
 /**
+ * Serializable navigation data passed from the server layout to client navigation.
+ * Icon components stay on the client; sending them as props would cross the React
+ * Server Component boundary as functions and fail serialization.
+ */
+export interface NavItemSummary {
+  label: string;
+  href: string;
+  mobile?: boolean;
+}
+
+export interface NavGroupSummary {
+  label: string;
+  items: NavItemSummary[];
+}
+
+export function toNavGroupSummaries(groups: NavGroup[]): NavGroupSummary[] {
+  return groups.map((group) => ({
+    label: group.label,
+    items: group.items.map(({ label, href, mobile }) => ({ label, href, mobile })),
+  }));
+}
+
+export function navigationIcon(href: string): LucideIcon {
+  const item = NAV_GROUPS.flatMap((group) => group.items).find((candidate) => candidate.href === href);
+  return item?.icon ?? LayoutDashboard;
+}
+
+/**
  * The ROMS primary navigation. Returns, exchanges and refunds intentionally have no primary
  * menu: they are quantity-level operations on an order details page.
  */

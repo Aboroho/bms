@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { ChevronRight, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
-import type { NavGroup } from '@/lib/navigation';
+import type { NavGroupSummary } from '@/lib/navigation';
 import { navigationBreadcrumbs } from '@/lib/navigation';
 import { cn } from '@/lib/utilities/cn';
 import { MobileNav } from './mobile-nav';
@@ -25,7 +25,7 @@ export interface ShellNotification {
 
 interface AppShellProps {
   children: React.ReactNode;
-  groups: NavGroup[];
+  groups: NavGroupSummary[];
   stores: Array<{ id: string; name: string }>;
   activeStoreId: string | null;
   canChooseAll: boolean;

@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation';
 import { getAuthContext, hasPermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
-import { NAV_GROUPS } from '@/lib/navigation';
+import { NAV_GROUPS, toNavGroupSummaries } from '@/lib/navigation';
 import { AppShell } from '@/components/layout/app-shell';
 
 export const dynamic = 'force-dynamic';
@@ -35,7 +35,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   return (
     <AppShell
-      groups={groups}
+      groups={toNavGroupSummaries(groups)}
       stores={stores}
       activeStoreId={session.activeStoreId}
       canChooseAll={session.canAccessAllStores}

@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { NAV_GROUPS, navigationBreadcrumbs } from '@/lib/navigation';
+import { NAV_GROUPS, navigationBreadcrumbs, navigationIcon, toNavGroupSummaries } from '@/lib/navigation';
 import { PERMISSIONS } from '@/lib/permissions/catalogue';
 
 const APP_DIR = path.resolve(__dirname, '../../src/app/(dashboard)');
@@ -36,6 +36,26 @@ describe('navigation', () => {
   it('has no duplicate hrefs', () => {
     const hrefs = items.map((item) => item.href);
     expect(new Set(hrefs).size).toBe(hrefs.length);
+  });
+
+  it('strips server-only icons and permissions before navigation crosses the RSC boundary', () => {
+    const summaries = toNavGroupSummaries(NAV_GROUPS);
+
+    expect(summaries.flatMap((group) => group.items)).toHaveLength(items.length);
+    for (const item of summaries.flatMap((group) => group.items)) {
+      expect(item).not.toHaveProperty('icon');
+      expect(item).not.toHaveProperty('permission');
+      expect(typeof item.label).toBe('string');
+      expect(typeof item.href).toBe('string');
+    }
+    expect(JSON.parse(JSON.stringify(summaries))).toEqual(summaries);
+  });
+
+  it('resolves every navigation icon on the client without receiving a component function as a prop', () => {
+    for (const item of items) {
+      expect(navigationIcon(item.href)).toBe(item.icon);
+    }
+    expect(navigationIcon('/not-a-navigation-destination')).toBe(navigationIcon('/dashboard'));
   });
 
   it('groups are non-empty and labelled', () => {

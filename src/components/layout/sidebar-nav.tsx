@@ -4,11 +4,11 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { NAV_GROUPS, type NavGroup } from '@/lib/navigation';
+import { navigationIcon, type NavGroupSummary } from '@/lib/navigation';
 import { cn } from '@/lib/utilities/cn';
 
 /** Sidebar navigation with persistent group expansion and a compact desktop mode. */
-export function SidebarNav({ groups, collapsed = false }: { groups: NavGroup[]; collapsed?: boolean }) {
+export function SidebarNav({ groups, collapsed = false }: { groups: NavGroupSummary[]; collapsed?: boolean }) {
   const pathname = usePathname();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [ready, setReady] = useState(false);
@@ -57,7 +57,7 @@ export function SidebarNav({ groups, collapsed = false }: { groups: NavGroup[]; 
             {(!collapsed || ready) && isExpanded
               ? group.items.map((item) => {
                   const active = pathname === item.href || pathname.startsWith(item.href + '/');
-                  const Icon = item.icon;
+                  const Icon = navigationIcon(item.href);
                   return (
                     <Link
                       key={item.href}
@@ -84,5 +84,3 @@ export function SidebarNav({ groups, collapsed = false }: { groups: NavGroup[]; 
     </nav>
   );
 }
-
-export { NAV_GROUPS };
