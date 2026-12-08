@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { NAV_GROUPS } from '@/lib/navigation';
+import { NAV_GROUPS, NAV_ICONS, toNavGroupsView } from '@/lib/navigation';
 import { PERMISSIONS } from '@/lib/permissions/catalogue';
 
 const APP_DIR = path.resolve(__dirname, '../../src/app/(dashboard)');
@@ -49,6 +49,47 @@ describe('navigation', () => {
     const mobile = items.filter((item) => item.mobile);
     expect(mobile.length).toBeGreaterThan(2);
     expect(mobile.length).toBeLessThanOrEqual(6);
+  });
+});
+
+/**
+ * The dashboard layout passes this projection into the client nav components
+ * (SidebarNav / MobileNav). React refuses to serialize function values across
+ * the server → client boundary — an icon left in the payload fails every
+ * dashboard page with "Functions cannot be passed directly to Client
+ * Components". This pins the invariant that the payload is plain data.
+ */
+describe('nav groups view (server → client boundary)', () => {
+  const findFunctions = (value: unknown, path: string): string[] => {
+    if (typeof value === 'function') return [path];
+    if (Array.isArray(value)) return value.flatMap((entry, i) => findFunctions(entry, `${path}[${i}]`));
+    if (value && typeof value === 'object') {
+      return Object.entries(value).flatMap(([key, entry]) => findFunctions(entry, `${path}.${key}`));
+    }
+    return [];
+  };
+
+  it('contains no function values anywhere (icons are stripped)', () => {
+    const view = toNavGroupsView(() => true);
+    expect(findFunctions(view, 'groups')).toEqual([]);
+    expect(view.flatMap((group) => group.items).length).toBe(NAV_GROUPS.flatMap((group) => group.items).length);
+  });
+
+  it('re-attaches every stripped icon through NAV_ICONS keyed by href', () => {
+    const view = toNavGroupsView(() => true);
+    for (const item of view.flatMap((group) => group.items)) {
+      expect(NAV_ICONS.has(item.href), `No icon for ${item.href}`).toBe(true);
+    }
+  });
+
+  it('drops items the permission filter rejects and removes empty groups', () => {
+    const view = toNavGroupsView((permission) => permission !== 'settings.business');
+    const hrefs = view.flatMap((group) => group.items).map((item) => item.href);
+    expect(hrefs).not.toContain('/settings');
+    expect(hrefs).toContain('/users');
+    for (const group of view) expect(group.items.length).toBeGreaterThan(0);
+
+    expect(toNavGroupsView(() => false)).toEqual([]);
   });
 });
 

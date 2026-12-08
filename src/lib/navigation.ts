@@ -47,6 +47,17 @@ export interface NavGroup {
   items: NavItem[];
 }
 
+/**
+ * Serializable projection of the nav model that may cross the server → client
+ * boundary. Lucide icons are plain functions, and React refuses to serialize
+ * function values in client-component props ("Functions cannot be passed
+ * directly to Client Components"). The server passes the permission-filtered
+ * skeleton (`NavItemView`/`NavGroupView`, no `icon`) and client components
+ * re-attach the icon with `NAV_ICONS`.
+ */
+export type NavItemView = Omit<NavItem, 'icon'>;
+export type NavGroupView = { label: string; items: NavItemView[] };
+
 export const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Overview',
@@ -114,3 +125,24 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
 ];
+
+/** href → icon lookup for use inside client components. */
+export const NAV_ICONS: ReadonlyMap<string, LucideIcon> = new Map(
+  NAV_GROUPS.flatMap((group) => group.items).map((item) => [item.href, item.icon]),
+);
+
+/**
+ * Permission-filtered, serialization-safe projection of `NAV_GROUPS` for the
+ * client nav components: items without a matching permission are dropped,
+ * empty groups are removed, and `icon` (a function) is stripped so the value
+ * can cross the server → client boundary without React throwing
+ * "Functions cannot be passed directly to Client Components".
+ */
+export function toNavGroupsView(isAllowed: (permission?: PermissionCode) => boolean): NavGroupView[] {
+  return NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items
+      .filter((item) => isAllowed(item.permission))
+      .map(({ icon: _icon, ...item }) => item),
+  })).filter((group) => group.items.length > 0);
+}

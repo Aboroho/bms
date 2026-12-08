@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation';
 import { getAuthContext } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
-import { NAV_GROUPS } from '@/lib/navigation';
+import { toNavGroupsView } from '@/lib/navigation';
 import { SidebarNav } from '@/components/layout/sidebar-nav';
 import { MobileNav } from '@/components/layout/mobile-nav';
 import { UserMenu } from '@/components/layout/user-menu';
@@ -15,10 +15,11 @@ export default async function DashboardLayout({ children }: { children: React.Re
   const session = await getAuthContext();
   if (!session) redirect('/login');
 
-  const groups = NAV_GROUPS.map((group) => ({
-    ...group,
-    items: group.items.filter((item) => (item.permission ? hasPermission(session, item.permission) : true)),
-  })).filter((group) => group.items.length > 0);
+  // Permission-filtered nav skeleton with `icon` stripped: lucide icons are
+  // functions and React cannot serialize function values to client components
+  // ("Functions cannot be passed directly to Client Components"). The client
+  // re-attaches icons via NAV_ICONS (keyed by href).
+  const groups = toNavGroupsView((permission) => (permission ? hasPermission(session, permission) : true));
 
   const [stores, notifications, unreadCount] = await Promise.all([
     prisma.store.findMany({

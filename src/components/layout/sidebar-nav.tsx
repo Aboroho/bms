@@ -4,11 +4,11 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { NAV_GROUPS, type NavGroup } from '@/lib/navigation';
+import { NAV_GROUPS, NAV_ICONS, type NavGroupView } from '@/lib/navigation';
 import { cn } from '@/lib/utilities/cn';
 
 /** Sidebar navigation with groups; active group auto-expands. */
-export function SidebarNav({ groups }: { groups: NavGroup[] }) {
+export function SidebarNav({ groups }: { groups: NavGroupView[] }) {
   const pathname = usePathname();
   const activeGroup = groups.find((group) => group.items.some((item) => pathname === item.href || pathname.startsWith(item.href + '/')))?.label;
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -35,7 +35,7 @@ export function SidebarNav({ groups }: { groups: NavGroup[] }) {
             {!isCollapsed
               ? group.items.map((item) => {
                   const active = pathname === item.href || (item.href !== '/dashboard' && pathname.startsWith(item.href + '/'));
-                  const Icon = item.icon;
+                  const Icon = NAV_ICONS.get(item.href);
                   return (
                     <Link
                       key={item.href}
@@ -48,7 +48,7 @@ export function SidebarNav({ groups }: { groups: NavGroup[] }) {
                           : 'text-muted-foreground hover:bg-muted hover:text-foreground',
                       )}
                     >
-                      <Icon className="size-4 shrink-0" />
+                      {Icon ? <Icon className="size-4 shrink-0" /> : null}
                       <span className="truncate">{item.label}</span>
                     </Link>
                   );

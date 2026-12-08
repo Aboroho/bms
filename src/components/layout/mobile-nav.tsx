@@ -5,10 +5,10 @@ import { usePathname } from 'next/navigation';
 import { Menu, X } from 'lucide-react';
 import { useState } from 'react';
 import { SidebarNav } from './sidebar-nav';
-import type { NavGroup } from '@/lib/navigation';
+import { NAV_ICONS, type NavGroupView } from '@/lib/navigation';
 import { cn } from '@/lib/utilities/cn';
 
-export function MobileNav({ groups }: { groups: NavGroup[] }) {
+export function MobileNav({ groups }: { groups: NavGroupView[] }) {
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
 
@@ -47,7 +47,7 @@ export function MobileNav({ groups }: { groups: NavGroup[] }) {
           .filter((item) => item.mobile)
           .slice(0, 5)
           .map((item) => {
-            const Icon = item.icon;
+            const Icon = NAV_ICONS.get(item.href);
             const active = pathname === item.href || (item.href !== '/dashboard' && pathname.startsWith(item.href + '/'));
             return (
               <Link
@@ -58,7 +58,7 @@ export function MobileNav({ groups }: { groups: NavGroup[] }) {
                   active ? 'text-primary' : 'text-muted-foreground',
                 )}
               >
-                <Icon className="size-5" />
+                {Icon ? <Icon className="size-5" /> : null}
                 <span className="truncate px-1">{item.label.split(' ')[0]}</span>
               </Link>
             );
