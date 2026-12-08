@@ -96,7 +96,7 @@ Key integrity decisions:
 | COD settlement | `modules/payments/settlement-service.ts` | payment sync, line matching, reconciliation, unallocated handling |
 | Returns | `modules/returns/return-service.ts` | return lifecycle, inspection as the only stock step, refunds with caps, exchanges |
 | Purchasing | `modules/purchasing/purchasing-service.ts` | landed-cost allocation, partial receipts, supplier payments, adjustments, transfers, expenses |
-| Reports | `modules/reports/report-service.ts` | trial balance, GL, P&L, balance sheet, sales, inventory valuation (with ledger cross-check), store profitability, expenses, payables, courier receivables, COD settlements, stock integrity, dashboard metrics |
+| Reports | `modules/reports/report-service.ts` | trial balance, GL, P&L, balance sheet, sales, purchases, inventory valuation (with ledger cross-check), store profitability, expenses, payables, courier performance/receivables, courier payment batches, COD settlements, stock integrity, dashboard metrics |
 | Products | `modules/products/product-service.ts` | products + variants (always ≥1 variant), SKU uniqueness, safe variant deletion (deactivate when history exists), categories, brands, attributes |
 | Media | `modules/media/storage.ts` | driver abstraction, magic-number validation, generated keys outside the repo, authenticated serving |
 | Jobs | `server/jobs/{job-runner,jobs}.ts` | DB mutex (10-min TTL), run history, time budget, per-job error isolation, timing-safe cron secret |
@@ -142,7 +142,7 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 | Dashboard | `/dashboard` | Done — KPI cards, revenue trend, order status donut, recent orders, low stock, held orders |
 | Orders list | `/orders` | Done — status tabs with counts, search, filters, pagination |
 | New order | `/orders/new` | Done — product typeahead with live availability, customer lookup, discount + reason, live totals |
-| Order detail | `/orders/[id]` | Done — items, status history, journals, courier panel, payments, returns, notes, all actions |
+| Order detail | `/orders/[id]` | Done — items, status history, journals, courier panel, payments, return/exchange/refund entry points, refund history, notes and actions; after-sales work remains linked to this source order |
 | Products list / new / edit | `/products`, `/products/new`, `/products/[id]` | Done — variants, attributes, per-store stock, images |
 | Categories / Brands | `/products/categories`, `/products/brands` | Done |
 | Inventory | `/inventory` | Done — stock on hand, reserved/awaiting inspection/damaged, value, movement ledger, reorder points |
@@ -154,7 +154,7 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 | Purchases | `/purchases`, `/new`, `/[id]` | Done — landed cost allocation, partial receiving (GRN), supplier payments |
 | Expenses | `/expenses` | Done — category → account mapping, posted to the ledger |
 | Customers | `/customers`, `/customers/[id]` | Done — lifetime value, order history, returns, contact block. New customer is created inline on the order screen |
-| Returns | `/returns`, `/new`, `/[id]` | Done — approval → receipt → inspection (per line) → refund; refund capped by line value *and* amount paid, above-cap refunds need `returns.refund_exception` and a written reason |
+| Returns | `/returns`, `/new`, `/[id]` | Done — started from original order details; approval → receipt → one-time inspection → refund; return-linked refunds remain on the return, direct order-level refunds start from order detail, and all refunds share the per-order paid-amount cap; above-cap refunds need `returns.refund_exception` and a written reason |
 | Courier | `/courier` | Done — consignment list with provider status vs our state, status sync, override display |
 | Settlements | `/settlements`, `/[id]` | Done — COD statements, line-by-line matching (never guessed), reconcile with allocation + unallocated remainder |
 | Accounting | `/accounting` | Done — month P&L, ledger integrity check, recent postings, periods |
@@ -170,8 +170,14 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 | Financials | `/reports/financials` | Done — P&L, balance sheet, trial balance from journal lines |
 | General ledger | `/reports/ledger` | Done — per account, opening balance, running balance |
 | Inventory valuation | `/reports/inventory` | Done — WAC value vs `1200 Inventory`, difference flagged |
-| Payables | `/reports/payables` | Done |
-| COD receivables | `/reports/cod` | Done — ageing against the courier |
+| Order reports | `/reports/orders` | Done — order volume, lifecycle status and linked details |
+| Purchase reports | `/reports/purchases` | Done — status breakdown; committed totals exclude draft and cancelled purchases |
+| Courier reports | `/reports/courier` | Done — submission lifecycle by record creation date, with order links permission-gated |
+| Courier payment reports | `/reports/payments` | Done — batch totals and matched order lines; store view includes only lines matched to that store, unallocated cash is not assigned |
+| Expense reports | `/reports/expenses` | Done — category/month grouping plus transaction detail |
+| Store profitability | `/reports/profitability` | Done — revenue, COGS, expenses and margin derived from posted journal lines |
+| Payables | `/reports/payables` | Done — store-filtered purchase balances; unassigned supplier opening balances are omitted in a store-only view |
+| COD receivables | `/reports/cod` | Done — all unsettled courier COD with age and store scope |
 | Stores | `/stores` | Done — create/edit, deactivate guard (stock/open orders), per-store user access |
 | Users | `/users` | Done — roles, store access, status, password reset, temporary password shown once |
 | Roles | `/users/roles` | Done — permission matrix by module, system roles read-only, catalogue sync |
@@ -183,19 +189,19 @@ user menu, grouped collapsible sidebar, mobile bottom tab bar.
 
 ## 8. Build health
 
-- `npx tsc --noEmit` → **0 errors**
-- `npx next build` → **succeeds**; 79 routes emit (63 pages + 16 API handlers). The
-  `PrismaClientInitializationError` printed during static generation is harmless: it comes
-  from prerendering the 8 static pages with the stub engines present in this sandbox.
-- `npm test` → **161 tests, 19 files, all green** (no database; posting functions
-  are exercised with `postJournal` mocked at a single seam).
-- ESLint (`npm run lint`, flat config) → **0 problems**, including the client-boundary rules.
-- `npm run verify:all` → schema-SQL check + typecheck + tests, all green.
+- `npm run typecheck` → **0 errors**.
+- `npm run build` → **succeeds**; 82 dashboard pages and 17 API handlers compile. Static
+  generation emits expected `PrismaClientInitializationError` messages because this sandbox
+  ships stub query-engine files; the build exits zero, but no route has been exercised against
+  a live database.
+- `npm test` → **168 tests, 19 files, all green** (pure/unit logic; no database).
+- `npm run lint` → **0 problems**, including the client-boundary rules.
+- `npm run verify:all` → schema-SQL check, lint, typecheck and tests all pass.
 - `node scripts/verify-schema-sql.mjs` → passes (`0001_init`, 78,003 bytes; 824 columns, 121
   foreign keys, 40 enum columns checked against the data model).
 
-Counts at the time of writing: 63 dashboard pages, 16 API route handlers, 15 server-action
-files, 12 domain modules, 75 Prisma models.
+Counts at this milestone: 82 dashboard pages, 17 API route handlers, 15 server-action
+files, 13 domain modules, 75 Prisma models.
 
 ## 9. Pending work (ordered)
 
@@ -211,7 +217,7 @@ files, 12 domain modules, 75 Prisma models.
      (`docs/BUSINESS_RULES.md` §9).
    - The service-level integration tier (real database, transaction rollback per test) is still
      unwritten; `docs/TESTING.md` §4 lists the exact scenarios it must cover.
-2. **Broader automated tests.** 161 unit tests cover money/rounding, proportional allocation,
+2. **Broader automated tests.** 168 unit tests cover money/rounding, proportional allocation,
    journal balance, weighted-average costing, refund caps, permissions, document numbering,
    settings declaration + wiring, opening-balance arithmetic, backorder queue selection, owner
    capital direction, payroll accrual/payment direction and net-pay arithmetic, the real posting
@@ -259,19 +265,20 @@ files, 12 domain modules, 75 Prisma models.
    cannot leave the ledger claiming cash that never changed hands. Covered by the exchange cases in
    `tests/unit/postings.test.ts`.
 6. ~~Exchanges UI~~ **Done** (see §5).
-7. Report exports — **CSV done for sales**; the export plumbing is shared, so each remaining
-   report is a route plus a column mapping. Format:
+7. Report exports — **six CSV routes implemented**; each endpoint requires `reports.export`,
+   resolves a safe store scope, and records a best-effort export audit. Format:
    - `GET /api/export/sales` (`reports.export`): order-level rows, 20,000-row cap, every
      download audited (`report.export.sales`), UTF-8 BOM for Excel, CRLF line endings, formula
      injection neutralised (`src/lib/export/csv.ts`, `tests/unit/csv-export.test.ts`).
    - `GET /api/export/inventory` (`reports.export`): valuation rows plus the ledger cross-check
      as footer rows — the difference is printed even when it is non-zero.
-   - `GET /api/export/payables` (`reports.export`): per-supplier outstanding including openings.
+   - `GET /api/export/payables` (`reports.export`): per-supplier outstanding; opening balances
+     are included only in an all-store view because they are not assigned to a store.
    - `GET /api/export/financials` (`reports.export`): trial balance, then the P&L in the same
      file, then a control block that states whether debits equal credits and by how much when
      they do not. The imbalance is printed rather than hidden.
-   - `GET /api/export/cod` (`reports.export`): one row per unsettled COD order, mirroring the
-     courier's own payout advice (gross, COD fee, net expected).
+   - `GET /api/export/cod` (`reports.export`): `?from=&to=&storeId=`, one row per unsettled COD
+     order, mirroring the courier's payout advice (gross, COD fee, net expected).
    - `GET /api/export/expenses` (`reports.export`): one row per expense plus a total footer, so
      an accountant can re-group it themselves rather than inheriting our grouping.
    - Still not written: a per-account general-ledger export (the ledger screen pages through

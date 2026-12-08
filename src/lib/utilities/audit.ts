@@ -22,6 +22,8 @@ export interface AuditInput {
   requestId?: string | null;
   ipAddress?: string | null;
   userAgent?: string | null;
+  /** Abort the enclosing transaction if this audit record cannot be written. */
+  required?: boolean;
 }
 
 type Db = typeof prisma | Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
@@ -50,6 +52,7 @@ export async function recordAudit(
     });
   } catch (error) {
     logger.exception('audit.write_failed', error, { action: input.action, entityType: input.entityType });
+    if (input.required) throw error;
   }
 }
 

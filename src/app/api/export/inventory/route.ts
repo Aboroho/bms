@@ -1,4 +1,4 @@
-import { requirePermission, assertStoreAccess } from '@/lib/auth/context';
+import { requirePermission, resolveReportStoreId } from '@/lib/auth/context';
 import { fail } from '@/lib/http/api';
 import { recordExportAudit } from '@/lib/export/audit';
 import { csvResponse, exportFilename } from '@/lib/export/csv';
@@ -22,8 +22,7 @@ export async function GET(request: Request) {
   try {
     const session = await requirePermission('reports.export');
     const url = new URL(request.url);
-    const storeId = getStringParam(url, 'storeId');
-    if (storeId) assertStoreAccess(session, storeId);
+    const storeId = resolveReportStoreId(session, getStringParam(url, 'storeId'));
 
     const report = await inventoryValuation({ storeId: storeId ?? null });
     route = `GET /api/export/inventory (${report.rows.length} rows)`;

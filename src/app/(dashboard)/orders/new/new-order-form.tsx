@@ -27,6 +27,7 @@ interface Props {
 
 const EMPTY: OrderFormValues = {
   storeId: '',
+  idempotencyKey: '',
   orderType: 'ONLINE',
   salesChannelId: null,
   customerId: null,
@@ -50,6 +51,7 @@ const EMPTY: OrderFormValues = {
 
 export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, canCreateCustomer }: Props) {
   const router = useRouter();
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
   const [lines, setLines] = useState<PickerLine[]>([]);
   const [customer, setCustomer] = useState<SelectedCustomer | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -103,6 +105,7 @@ export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, ca
       customerName: customer?.name ?? values.customerName,
       customerPhone: customer?.phone ?? values.customerPhone,
       storeId,
+      idempotencyKey,
       items: lines.map((line) => ({
         variantId: line.variantId,
         quantity: line.quantity,
@@ -134,6 +137,7 @@ export function NewOrderForm({ stores, channels, defaultStoreId, canDiscount, ca
               storeId={storeId}
               value={lines}
               onChange={setLines}
+              canOverridePrice={canDiscount}
               error={lines.length === 0 && serverError ? 'Add at least one product' : undefined}
             />
           </CardContent>

@@ -27,12 +27,12 @@ type ActionResult<T> =
 | POST | `/api/notifications/read-all` | session | marks the caller's notifications read |
 | GET | `/api/orders/:id/returnable` | `returns.manage` | order lines with `deliveredQuantity`, `alreadyReturned`, `returnableQuantity`, `unitPrice` |
 | GET | `/api/orders/:id/exchangeable` | `returns.manage` | the same order as an *exchange* sees it: the order's store (for availability), channel, and per-line `unitPrice` net of the line's share of the order discount — the value the customer actually paid |
-| GET | `/api/export/sales` | `reports.export` | sales CSV: `?from=&to=&storeId=`; order-level rows with recognised sales, COGS, gross profit, delivery and refunds. 20,000-row cap, audited on every download |
-| GET | `/api/export/inventory` | `reports.export` | stock valuation CSV: WAC, on-hand/reserved/damaged, plus the 1200 ledger cross-check printed as a footer (including the difference when it does not reconcile) |
-| GET | `/api/export/financials` | `reports.export` | `?from=&to=&storeId=` — trial balance, then the P&L, then a control block stating whether debits equal credits and the difference when they do not |
-| GET | `/api/export/cod` | `reports.export` | unsettled COD orders, one row each: gross collected, COD fee, net expected (mirrors the courier's payout advice) |
-| GET | `/api/export/expenses` | `reports.export` | `?from=&to=&storeId=` — one row per expense plus a total footer |
-| GET | `/api/export/payables` | `reports.export` | supplier payables CSV: billed, paid, purchase outstanding, opening balance, total |
+| GET | `/api/export/sales` | `reports.export` | sales CSV: `?from=&to=&storeId=`; order-level rows with recognised sales, COGS, gross profit, delivery and refunds. 20,000-row cap, assigned-store default/validation, audited on every download |
+| GET | `/api/export/inventory` | `reports.export` | `?storeId=` — stock valuation CSV: WAC, on-hand/reserved/damaged, plus the 1200 ledger cross-check printed as a footer (including the difference when it does not reconcile); assigned-store default/validation |
+| GET | `/api/export/financials` | `reports.export` | `?from=&to=&storeId=` — trial balance, then the P&L, then a control block stating whether debits equal credits and the difference when they do not; assigned-store default/validation |
+| GET | `/api/export/cod` | `reports.export` | `?from=&to=&storeId=` — unsettled COD orders, one row each: gross collected, COD fee, net expected (mirrors the courier's payout advice); store access is resolved server-side and the download is audited |
+| GET | `/api/export/expenses` | `reports.export` | `?from=&to=&storeId=` — one row per expense plus a total footer; assigned-store default/validation |
+| GET | `/api/export/payables` | `reports.export` | `?storeId=` — supplier payables CSV: billed, paid, purchase outstanding, opening balance and total; opening balances are omitted for store-filtered exports because they are not assigned to a store |
 | POST | `/api/jobs/:job` | `CRON_SECRET` | runs a registered job. `Authorization: Bearer <secret>`, `x-cron-secret`, or `?secret=` |
 | GET | `/api/jobs/:job` | `CRON_SECRET` | returns the job's label and schedule without running it |
 
@@ -101,12 +101,12 @@ must hold (ADMIN holds everything implicitly).
 ### Returns — `return-actions.ts`
 | Action | Permission | Notes |
 | --- | --- | --- |
-| `createReturnAction` | `returns.manage` | `{orderId, reason≥5, items[{orderItemId, quantity}]}` → `{returnId, reference}` |
+| `createReturnAction` | `returns.manage` | `{orderId, idempotencyKey: UUID, reason≥5, items[{orderItemId, quantity}]}` → `{returnId, reference}`; key is user-scoped and request-hashed |
 | `approveReturnAction` / `receiveReturnAction` | `returns.manage` | state transitions |
 | `inspectReturnAction` | `returns.inspect` | per line: `GOOD` / `DAMAGED` / `UNSALEABLE` / `MISSING` |
-| `createRefundAction` | `returns.refund` (+ `returns.refund_exception` above cap) | `{orderId, returnId?, amount, method, payImmediately?, exceptionReason?}` → `{reference, isException}` |
+| `createRefundAction` | `returns.refund` (+ `returns.refund_exception` above cap) | `{orderId, returnId?, idempotencyKey: UUID, amount, method, payImmediately?, exceptionReason?}` → `{reference, isException}`; retry key is user-scoped/request-hashed |
 | `payRefundAction` | `returns.refund` | marks an approved refund paid |
-| `createExchangeAction` | `returns.manage` | `{orderId, reason≥5, returnedItems[{orderItemId, quantity}], newItems[{variantId, quantity}], exchangeCharge?, chargeReason?}` → `{exchangeId, reference, priceDifference}`; stock and both journal entries post inside one transaction |
+| `createExchangeAction` | `returns.manage` **and** `exchanges.manage` | `{orderId, idempotencyKey: UUID, reason≥5, returnedItems[{orderItemId, quantity}], newItems[{variantId, quantity}], exchangeCharge?, chargeReason?}` → `{exchangeId, reference, priceDifference}`; key is user-scoped/request-hashed, stock and both journal entries post inside one transaction |
 | `searchOrderForReturn` | `returns.manage` | query → delivered orders |
 
 ### Courier & settlements — `courier-actions.ts`
@@ -177,5 +177,10 @@ never contain a stack trace or SQL.
 | Consignment | `orderId` (unique — one parcel per order) |
 | Job run | `JobLock` row per job name |
 | Document numbers | `(scope, period)` upsert inside the transaction |
+| Return creation | user-scoped UUID + request hash; 30-day transaction-backed key |
+| Exchange creation | user-scoped UUID + request hash; order lock + 30-day transaction-backed key |
+| Refund creation | user-scoped UUID + request hash; order lock + 30-day transaction-backed key |
 
-Replaying any of these returns the existing result instead of creating a second one.
+Replaying any of these returns the existing result instead of creating a second one. Reusing a
+return/exchange/refund key for changed request details is a conflict; a simultaneous insert race
+resolves to the committed winner rather than repeating the stock or accounting mutation.

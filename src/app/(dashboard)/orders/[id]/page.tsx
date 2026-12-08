@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft, CreditCard, Package, Phone, MapPin, Truck, User, History, Undo2 } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, CreditCard, Package, Phone, MapPin, Truck, User, History, Undo2 } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { Money, Qty } from '@/components/shared/money';
 import { StatusBadge, Badge } from '@/components/ui/badge';
@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Alert } from '@/components/ui/alert';
 import { OrderActions, type OrderActionState } from '@/components/orders/order-actions';
+import { OrderRefundAction } from '@/components/returns/order-refund-action';
 import { hasPermission, assertStoreAccess, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { formatStamp, formatDate } from '@/lib/formatting/date';
@@ -35,7 +36,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         include: { payment: { select: { reference: true, amount: true, receivedAt: true, source: true, paymentMethod: { select: { name: true } } } } },
       },
       journals: { select: { id: true, entryNumber: true, entryDate: true, source: true, description: true, status: true } },
-      returnRecords: { select: { id: true, reference: true, status: true, refundableAmount: true, createdAt: true } },
+      returnRecords: { select: { id: true, reference: true, status: true, refundableAmount: true, createdAt: true, items: { select: { orderItemId: true, quantity: true } } } },
+      exchanges: { select: { id: true, reference: true, status: true, priceDifference: true, createdAt: true, items: { select: { direction: true, orderItemId: true, quantity: true, unitPrice: true, lineTotal: true, variant: { select: { sku: true, product: { select: { name: true } } } } } } } },
       refunds: { select: { id: true, reference: true, amount: true, status: true, createdAt: true } },
       discounts: true,
     },
@@ -70,6 +72,30 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     nextStatuses: nextOrderStatuses(order.status),
   };
 
+  const returnedByItem = new Map<string, number>();
+  for (const record of order.returnRecords) {
+    if (['REJECTED', 'CANCELLED'].includes(record.status)) continue;
+    for (const item of record.items) returnedByItem.set(item.orderItemId, (returnedByItem.get(item.orderItemId) ?? 0) + Number(item.quantity));
+  }
+  for (const exchange of order.exchanges) {
+    if (exchange.status === 'CANCELLED') continue;
+    for (const item of exchange.items) {
+      if (item.direction !== 'IN' || !item.orderItemId) continue;
+      returnedByItem.set(item.orderItemId, (returnedByItem.get(item.orderItemId) ?? 0) + Number(item.quantity));
+    }
+  }
+  const hasReturnableUnits = order.items.some((item) => Number(item.deliveredQuantity) > (returnedByItem.get(item.id) ?? 0));
+  const canStartAfterSales = ['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_REQUESTED'].includes(order.status) && hasReturnableUnits;
+  const canStartReturn = canStartAfterSales && hasPermission(session, 'returns.manage');
+  const canStartExchange = canStartAfterSales && hasPermission(session, ['returns.manage', 'exchanges.manage']);
+  const canViewReturns = hasPermission(session, 'returns.view');
+  const countedRefunds = order.refunds
+    .filter((refund) => ['APPROVED', 'PAID', 'PENDING'].includes(refund.status))
+    .reduce((total, refund) => total + Number(refund.amount), 0);
+  const refundLimit = Number(order.paidTotal) > 0 ? Number(order.paidTotal) : Number(order.grandTotal);
+  const remainingOrderRefund = Math.max(0, refundLimit - countedRefunds);
+  const canRecordRefund = hasPermission(session, 'returns.refund') && remainingOrderRefund > 0.004;
+
   const balanceDue = Number(order.grandTotal) - Number(order.paidTotal) + Number(order.refundedTotal);
   const deliveredQty = order.items.reduce((acc, item) => acc + Number(item.deliveredQuantity), 0);
   const totalQty = order.items.reduce((acc, item) => acc + Number(item.quantity), 0);
@@ -88,6 +114,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
               </Link>
             </Button>
             <OrderActions state={actionState} />
+            {canRecordRefund ? (
+              <OrderRefundAction
+                orderId={order.id}
+                remaining={remainingOrderRefund.toFixed(2)}
+                canException={hasPermission(session, 'returns.refund_exception')}
+              />
+            ) : null}
+            {canStartReturn ? <Button asChild size="sm" variant="outline"><Link href={`/returns/new?orderId=${encodeURIComponent(order.id)}`}><Undo2 className="size-4" /> Return items</Link></Button> : null}
+            {canStartExchange ? <Button asChild size="sm" variant="outline"><Link href={`/returns/exchanges/new?orderId=${encodeURIComponent(order.id)}`}><ArrowLeftRight className="size-4" /> Exchange items</Link></Button> : null}
           </>
         }
       />
@@ -476,9 +511,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 {order.returnRecords.map((record) => (
                   <div key={record.id} className="flex items-center justify-between gap-2">
                     <div>
-                      <Link href={`/returns/${record.id}`} className="font-medium text-primary hover:underline">
-                        {record.reference}
-                      </Link>
+                      {canViewReturns ? (
+                        <Link href={`/returns/${record.id}`} className="font-medium text-primary hover:underline">{record.reference}</Link>
+                      ) : (
+                        <span className="font-medium">{record.reference}</span>
+                      )}
                       <p className="text-2xs text-muted-foreground">{formatDate(record.createdAt)}</p>
                     </div>
                     <div className="text-right">
@@ -503,6 +540,29 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                     </div>
                   </div>
                 ))}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {order.exchanges.length > 0 ? (
+            <Card>
+              <CardHeader><CardTitle className="flex items-center gap-1.5"><ArrowLeftRight className="size-4" /> Exchanges</CardTitle><CardDescription>All exchanges tied to this original order.</CardDescription></CardHeader>
+              <CardContent className="space-y-2 text-sm">
+                {order.exchanges.map((exchange) => {
+                  const difference = Number(exchange.priceDifference);
+                  return (
+                    <div key={exchange.id} className="flex items-center justify-between gap-3 border-b pb-2 last:border-0 last:pb-0">
+                      <div className="min-w-0">
+                        <p className="font-medium">{exchange.reference} · {formatDate(exchange.createdAt)}</p>
+                        <p className="line-clamp-2 text-2xs text-muted-foreground">{exchange.items.map((item) => `${item.direction === 'IN' ? 'Returned' : 'Replacement'}: ${item.variant.product.name} × ${item.quantity.toString()}`).join(' · ')}</p>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <StatusBadge status={exchange.status} />
+                        <p className="mt-0.5 text-2xs">{difference === 0 ? 'Even swap' : difference > 0 ? 'Collected' : 'Refunded'}{difference !== 0 ? <> · <Money value={Math.abs(difference)} /></> : null}</p>
+                      </div>
+                    </div>
+                  );
+                })}
               </CardContent>
             </Card>
           ) : null}

@@ -91,11 +91,49 @@ async function loadVariantPricing(tx: TxClient, lines: Array<{ variantId: string
   return map;
 }
 
-export async function createOrder(session: ActiveSession, input: CreateOrderInput) {
-  return withDeadlockRetry(async () =>
-    prisma.$transaction(
-      async (tx) => {
-        const variantMap = await loadVariantPricing(tx, input.lines);
+export async function createOrder(
+  session: ActiveSession,
+  input: CreateOrderInput,
+  idempotency?: { key: string; requestHash: string },
+) {
+  try {
+    return await withDeadlockRetry(async () =>
+      prisma.$transaction(
+        async (tx) => {
+          if (idempotency) {
+            const previousKey = await tx.idempotencyKey.findUnique({ where: { key: idempotency.key } });
+            if (previousKey && previousKey.expiresAt && previousKey.expiresAt <= new Date()) {
+              await tx.idempotencyKey.delete({ where: { key: idempotency.key } });
+            } else if (previousKey) {
+              if (previousKey.scope !== 'orders.create' || previousKey.requestHash !== idempotency.requestHash) {
+                throw AppError.conflict('This order submission key was already used for different order details. Start a fresh order.');
+              }
+              if (!previousKey.responseRef) throw AppError.conflict('This order submission is still being processed. Please retry shortly.');
+              const previousOrder = await tx.order.findUnique({
+                where: { id: previousKey.responseRef },
+                select: { id: true, orderNumber: true, grandTotal: true, status: true },
+              });
+              if (!previousOrder) throw AppError.conflict('The order linked to this submission key is no longer available.');
+              return {
+                orderId: previousOrder.id,
+                orderNumber: previousOrder.orderNumber,
+                grandTotal: previousOrder.grandTotal,
+                status: previousOrder.status,
+                replayed: true,
+              };
+            }
+
+            await tx.idempotencyKey.create({
+              data: {
+                key: idempotency.key,
+                scope: 'orders.create',
+                requestHash: idempotency.requestHash,
+                expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+              },
+            });
+          }
+
+          const variantMap = await loadVariantPricing(tx, input.lines);
 
         const pricingLines = input.lines.map((line) => {
           const variant = variantMap.get(line.variantId)!;
@@ -191,6 +229,13 @@ export async function createOrder(session: ActiveSession, input: CreateOrderInpu
           include: { items: true },
         });
 
+        if (idempotency) {
+          await tx.idempotencyKey.update({
+            where: { key: idempotency.key },
+            data: { responseRef: order.id },
+          });
+        }
+
         // Keep the customer's lifetime counters in step (cheap, transactional).
         if (input.customerId) {
           await tx.customer.update({
@@ -205,14 +250,48 @@ export async function createOrder(session: ActiveSession, input: CreateOrderInpu
           entityId: order.id,
           storeId: order.storeId,
           summary: `Created order ${order.orderNumber} (${priced.lines.length} lines, total ${priced.grandTotal.toFixed(2)})`,
-          metadata: { orderNumber: order.orderNumber, grandTotal: priced.grandTotal.toFixed(2) },
+          metadata: {
+            orderNumber: order.orderNumber,
+            grandTotal: priced.grandTotal.toFixed(2),
+            manualPriceOverrides: input.lines
+              .filter((line) => line.manualUnitPrice !== undefined && line.manualUnitPrice !== null)
+              .map((line) => ({ variantId: line.variantId, quantity: String(line.quantity), unitPrice: String(line.manualUnitPrice) })),
+          },
+          required: true,
         });
 
-        return { orderId: order.id, orderNumber: order.orderNumber, grandTotal: priced.grandTotal };
-      },
-      { timeout: 25000 },
-    ),
-  );
+        return { orderId: order.id, orderNumber: order.orderNumber, grandTotal: priced.grandTotal, status: order.status, replayed: false };
+        },
+        { timeout: 25000 },
+      ),
+    );
+  } catch (error) {
+    if (idempotency && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      const previousKey = await prisma.idempotencyKey.findUnique({ where: { key: idempotency.key } });
+      if (previousKey) {
+        if (previousKey.scope !== 'orders.create' || previousKey.requestHash !== idempotency.requestHash) {
+          throw AppError.conflict('This order submission key was already used for different order details. Start a fresh order.');
+        }
+        if (previousKey.responseRef) {
+          const previousOrder = await prisma.order.findUnique({
+            where: { id: previousKey.responseRef },
+            select: { id: true, orderNumber: true, grandTotal: true, status: true },
+          });
+          if (previousOrder) {
+            return {
+              orderId: previousOrder.id,
+              orderNumber: previousOrder.orderNumber,
+              grandTotal: previousOrder.grandTotal,
+              status: previousOrder.status,
+              replayed: true,
+            };
+          }
+        }
+        throw AppError.conflict('This order submission is still being processed. Please retry shortly.');
+      }
+    }
+    throw error;
+  }
 }
 
 export interface ConfirmationResult {

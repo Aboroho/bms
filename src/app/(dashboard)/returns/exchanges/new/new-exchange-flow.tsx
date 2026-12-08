@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { ArrowLeftRight, Loader2, PackageSearch, Search } from 'lucide-react';
@@ -63,8 +63,9 @@ const lineValue = (price: string, quantity: string) => {
   return Number.isFinite(qty) ? qty * Number(price) : 0;
 };
 
-export function NewExchangeFlow() {
+export function NewExchangeFlow({ initialOrderId }: { initialOrderId?: string }) {
   const router = useRouter();
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
 
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
@@ -95,11 +96,11 @@ export function NewExchangeFlow() {
     else toast.error(result.message);
   };
 
-  const pickOrder = async (orderId: string) => {
+  const pickOrder = useCallback(async (orderId: string) => {
     setLoadingOrder(true);
     setError(null);
     try {
-      const response = await fetch(`/api/orders/${orderId}/exchangeable`);
+      const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/exchangeable`);
       const payload = await response.json();
       if (!response.ok) {
         toast.error(payload?.error?.message ?? 'Could not load the order.');
@@ -108,10 +109,16 @@ export function NewExchangeFlow() {
       setOrder(payload.data);
       setReturnQty(Object.fromEntries(payload.data.items.map((item: ReturnableLine) => [item.id, ''])));
       setOutLines([]);
+    } catch {
+      toast.error('Could not reach the server. Retry loading the order.');
     } finally {
       setLoadingOrder(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (initialOrderId) void pickOrder(initialOrderId);
+  }, [initialOrderId, pickOrder]);
 
   const searchProducts = async () => {
     if (!order || productQuery.trim().length < 2) return;
@@ -188,15 +195,23 @@ export function NewExchangeFlow() {
     if (fee > 0 && chargeReason.trim().length < 3) return setError('Say what the handling fee is for.');
 
     setSubmitting(true);
-    const result = await createExchangeAction({
-      orderId: order.id,
-      reason,
-      notes: notes || null,
-      returnedItems,
-      newItems,
-      exchangeCharge: charge || '0',
-      chargeReason: chargeReason || null,
-    });
+    let result: Awaited<ReturnType<typeof createExchangeAction>>;
+    try {
+      result = await createExchangeAction({
+        orderId: order.id,
+        idempotencyKey,
+        reason,
+        notes: notes || null,
+        returnedItems,
+        newItems,
+        exchangeCharge: charge || '0',
+        chargeReason: chargeReason || null,
+      });
+    } catch {
+      setSubmitting(false);
+      setError('No confirmation was received. Retry this unchanged exchange; the submission key prevents a duplicate.');
+      return;
+    }
     setSubmitting(false);
 
     if (!result.ok) {
@@ -205,7 +220,7 @@ export function NewExchangeFlow() {
       return;
     }
     toast.success(result.message ?? 'Exchange completed.');
-    router.push('/returns/exchanges');
+    router.push(`/orders/${order.id}`);
   };
 
   if (!order) {

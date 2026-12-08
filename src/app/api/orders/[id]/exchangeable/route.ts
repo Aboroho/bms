@@ -20,24 +20,31 @@ export const dynamic = 'force-dynamic';
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const session = await requireAuth();
-    if (!hasPermission(session, 'returns.manage')) throw AppError.forbidden('You do not have access to exchanges.');
+    if (!hasPermission(session, ['returns.manage', 'exchanges.manage'])) throw AppError.forbidden('You do not have access to exchanges.');
 
     const { id } = await params;
     const order = await prisma.order.findUnique({
       where: { id },
-      include: { items: true, returnRecords: { include: { items: true } } },
+      include: { items: true, returnRecords: { include: { items: true } }, exchanges: { include: { items: true } } },
     });
     if (!order) throw AppError.notFound('Order not found.');
     assertStoreAccess(session, order.storeId);
 
-    if (!['DELIVERED', 'PARTIALLY_DELIVERED', 'DISPATCHED', 'RETURN_REQUESTED'].includes(order.status)) {
-      throw AppError.validation('Only dispatched or delivered orders can be exchanged.');
+    if (!['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_REQUESTED'].includes(order.status)) {
+      throw AppError.validation('Only delivered orders with returnable quantities can be exchanged.');
     }
 
     const alreadyReturned = new Map<string, Prisma.Decimal>();
     for (const record of order.returnRecords) {
       if (['REJECTED', 'CANCELLED'].includes(record.status)) continue;
       for (const item of record.items) {
+        alreadyReturned.set(item.orderItemId, (alreadyReturned.get(item.orderItemId) ?? new Decimal(0)).plus(item.quantity));
+      }
+    }
+    for (const exchange of order.exchanges) {
+      if (exchange.status === 'CANCELLED') continue;
+      for (const item of exchange.items) {
+        if (item.direction !== 'IN' || !item.orderItemId) continue;
         alreadyReturned.set(item.orderItemId, (alreadyReturned.get(item.orderItemId) ?? new Decimal(0)).plus(item.quantity));
       }
     }

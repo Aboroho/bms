@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Loader2, PackageSearch, Search, Undo2 } from 'lucide-react';
@@ -30,8 +30,9 @@ interface OrderItem {
   unitPrice: string;
 }
 
-export function NewReturnFlow() {
+export function NewReturnFlow({ initialOrderId }: { initialOrderId?: string }) {
   const router = useRouter();
+  const [idempotencyKey] = useState(() => crypto.randomUUID());
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<OrderSummary[]>([]);
@@ -52,11 +53,11 @@ export function NewReturnFlow() {
     else toast.error(result.message);
   };
 
-  const pickOrder = async (orderId: string) => {
+  const pickOrder = useCallback(async (orderId: string) => {
     setLoadingOrder(true);
     setError(null);
     try {
-      const response = await fetch(`/api/orders/${orderId}/returnable`);
+      const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/returnable`);
       const payload = await response.json();
       if (!response.ok) {
         toast.error(payload?.error?.message ?? 'Could not load the order.');
@@ -64,10 +65,16 @@ export function NewReturnFlow() {
       }
       setOrder(payload.data);
       setQuantities(Object.fromEntries(payload.data.items.map((item: OrderItem) => [item.id, ''])));
+    } catch {
+      toast.error('Could not reach the server. Retry loading the order.');
     } finally {
       setLoadingOrder(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (initialOrderId) void pickOrder(initialOrderId);
+  }, [initialOrderId, pickOrder]);
 
   const submit = async () => {
     setError(null);
@@ -79,7 +86,14 @@ export function NewReturnFlow() {
     if (reason.trim().length < 5) return setError('Describe why the customer is returning the goods.');
 
     setSubmitting(true);
-    const result = await createReturnAction({ orderId: order.id, reason, notes: notes || null, items });
+    let result: Awaited<ReturnType<typeof createReturnAction>>;
+    try {
+      result = await createReturnAction({ orderId: order.id, idempotencyKey, reason, notes: notes || null, items });
+    } catch {
+      setSubmitting(false);
+      setError('No confirmation was received. Retry this unchanged return; the submission key prevents a duplicate.');
+      return;
+    }
     setSubmitting(false);
     if (!result.ok) {
       setError(result.message);

@@ -15,6 +15,8 @@ export function ReportRange({
   storeId,
   stores,
   extra,
+  allowAllStores = true,
+  showDates = true,
   exportHref,
   canExport,
 }: {
@@ -23,6 +25,8 @@ export function ReportRange({
   storeId: string;
   stores: Array<{ id: string; code: string; name: string }>;
   extra?: Record<string, string>;
+  allowAllStores?: boolean;
+  showDates?: boolean;
   /** CSV endpoint for this report. Omit when no exporter exists rather than offering a dead button. */
   exportHref?: string;
   canExport?: boolean;
@@ -30,6 +34,8 @@ export function ReportRange({
   const router = useRouter();
   const params = useSearchParams();
   const [pending, startTransition] = useTransition();
+
+  const dateInputValue = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
   const apply = useCallback(
     (patch: Record<string, string>) => {
@@ -45,18 +51,22 @@ export function ReportRange({
 
   return (
     <div className="flex flex-wrap items-end gap-2 rounded-md border bg-card p-2.5">
-      <div className="space-y-1">
-        <Label className="text-2xs">From</Label>
-        <Input type="date" defaultValue={from} onChange={(event) => apply({ from: event.target.value })} className="h-8 w-[150px] text-xs" />
-      </div>
-      <div className="space-y-1">
-        <Label className="text-2xs">To</Label>
-        <Input type="date" defaultValue={to} onChange={(event) => apply({ to: event.target.value })} className="h-8 w-[150px] text-xs" />
-      </div>
+      {showDates ? (
+        <>
+          <div className="space-y-1">
+            <Label className="text-2xs">From</Label>
+            <Input type="date" value={from} onChange={(event) => apply({ from: event.target.value })} className="h-8 w-[150px] text-xs" />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-2xs">To</Label>
+            <Input type="date" value={to} onChange={(event) => apply({ to: event.target.value })} className="h-8 w-[150px] text-xs" />
+          </div>
+        </>
+      ) : null}
       <div className="space-y-1">
         <Label className="text-2xs">Store</Label>
         <Select value={storeId} onChange={(event) => apply({ storeId: event.target.value })} className="h-8 w-[190px] text-xs">
-          <option value="">All stores</option>
+          <option value="" disabled={!allowAllStores}>{allowAllStores ? 'All stores' : 'Select a store'}</option>
           {stores.map((store) => (
             <option key={store.id} value={store.id}>
               {store.code} — {store.name}
@@ -65,27 +75,35 @@ export function ReportRange({
         </Select>
       </div>
       <div className="flex items-center gap-1.5 pb-1">
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8 text-2xs"
-          onClick={() => apply({ from: new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().slice(0, 10), to: new Date().toISOString().slice(0, 10) })}
-        >
-          This month
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-8 text-2xs"
-          onClick={() =>
-            apply({
-              from: new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1).toISOString().slice(0, 10),
-              to: new Date(new Date().getFullYear(), new Date().getMonth(), 0).toISOString().slice(0, 10),
-            })
-          }
-        >
-          Last month
-        </Button>
+        {showDates ? (
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-2xs"
+              onClick={() => {
+                const now = new Date();
+                apply({ from: dateInputValue(new Date(now.getFullYear(), now.getMonth(), 1)), to: dateInputValue(now) });
+              }}
+            >
+              This month
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 text-2xs"
+              onClick={() => {
+                const now = new Date();
+                apply({
+                  from: dateInputValue(new Date(now.getFullYear(), now.getMonth() - 1, 1)),
+                  to: dateInputValue(new Date(now.getFullYear(), now.getMonth(), 0)),
+                });
+              }}
+            >
+              Last month
+            </Button>
+          </>
+        ) : null}
         {pending ? <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> : null}
         {exportHref && canExport ? (
           <Button asChild variant="outline" size="sm" className="h-8 text-2xs">

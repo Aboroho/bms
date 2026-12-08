@@ -1,6 +1,6 @@
 import 'server-only';
 import { Prisma } from '@prisma/client';
-import { prisma } from '@/lib/db/prisma';
+import { prisma, type TxClient } from '@/lib/db/prisma';
 import { Decimal, roundMoney, roundQty, toDecimal } from '@/lib/formatting/money';
 import { AppError } from '@/lib/errors/app-error';
 import { logger } from '@/lib/logging/logger';
@@ -8,6 +8,8 @@ import { recordAudit } from '@/lib/utilities/audit';
 import { notify } from '@/lib/utilities/notifications';
 import { nextDocumentNumber } from '@/lib/utilities/documents';
 import type { ActiveSession } from '@/lib/auth/session';
+import { assertStoreAccess } from '@/lib/auth/context';
+import { beginIdempotency, completeIdempotency, resolveIdempotency, type IdempotencyRequest } from '@/lib/utilities/idempotency';
 import { computeRefundEligibility } from '@/modules/inventory/calculations';
 import { postRefund, postSalesReturn } from '@/modules/accounting/postings';
 import { getSetting } from '@/lib/settings/settings-service';
@@ -28,6 +30,15 @@ import { getSetting } from '@/lib/settings/settings-service';
  *    the money leaves the business, so no double counting occurs.
  */
 
+async function lockOrderForAfterSales(tx: TxClient, orderId: string) {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+  if (rows.length === 0) throw AppError.notFound('Order not found.');
+}
+
+function isUniqueViolation(error: unknown): error is Prisma.PrismaClientKnownRequestError {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+}
+
 export interface CreateReturnInput {
   orderId: string;
   reason: string;
@@ -35,15 +46,28 @@ export interface CreateReturnInput {
   items: Array<{ orderItemId: string; quantity: string | number }>;
 }
 
-export async function createReturn(session: ActiveSession, input: CreateReturnInput) {
+export async function createReturn(session: ActiveSession, input: CreateReturnInput, idempotency?: IdempotencyRequest) {
   if (!input.items.length) throw AppError.validation('Select at least one item to return.');
 
-  return prisma.$transaction(async (tx) => {
-    const order = await tx.order.findUnique({
+  try {
+    return await prisma.$transaction(async (tx) => {
+      if (idempotency) {
+        const responseRef = await beginIdempotency(tx, idempotency);
+        if (responseRef) {
+          const existing = await tx.return.findUnique({ where: { id: responseRef }, select: { id: true, reference: true, refundableAmount: true, storeId: true } });
+          if (!existing) throw AppError.conflict('The return linked to this submission key is no longer available.');
+          assertStoreAccess(session, existing.storeId);
+          return { returnId: existing.id, reference: existing.reference, refundableAmount: existing.refundableAmount, replayed: true };
+        }
+      }
+
+      await lockOrderForAfterSales(tx, input.orderId);
+      const order = await tx.order.findUnique({
       where: { id: input.orderId },
-      include: { items: true, returnRecords: { include: { items: true } } },
+      include: { items: true, returnRecords: { include: { items: true } }, exchanges: { include: { items: true } } },
     });
     if (!order) throw AppError.notFound('Order not found.');
+    assertStoreAccess(session, order.storeId);
     if (!['DELIVERED', 'PARTIALLY_DELIVERED', 'DISPATCHED', 'RETURN_REQUESTED'].includes(order.status)) {
       throw AppError.invalidTransition('Returns can only be recorded against dispatched or delivered orders.');
     }
@@ -66,6 +90,16 @@ export async function createReturn(session: ActiveSession, input: CreateReturnIn
     for (const existing of order.returnRecords) {
       if (['REJECTED', 'CANCELLED'].includes(existing.status)) continue;
       for (const item of existing.items) {
+        previouslyReturned.set(
+          item.orderItemId,
+          (previouslyReturned.get(item.orderItemId) ?? new Decimal(0)).plus(item.quantity),
+        );
+      }
+    }
+    for (const exchange of order.exchanges) {
+      if (exchange.status === 'CANCELLED') continue;
+      for (const item of exchange.items) {
+        if (item.direction !== 'IN' || !item.orderItemId) continue;
         previouslyReturned.set(
           item.orderItemId,
           (previouslyReturned.get(item.orderItemId) ?? new Decimal(0)).plus(item.quantity),
@@ -146,10 +180,25 @@ export async function createReturn(session: ActiveSession, input: CreateReturnIn
       entityId: created.id,
       storeId: order.storeId,
       summary: `Return ${reference} requested for ${order.orderNumber} (${lines.length} lines, refundable ${refundable.toFixed(2)})`,
+      required: true,
     });
+    if (idempotency) await completeIdempotency(tx, idempotency, created.id);
 
-    return { returnId: created.id, reference, refundableAmount: refundable };
-  });
+    return { returnId: created.id, reference, refundableAmount: refundable, replayed: false };
+    });
+  } catch (error) {
+    if (idempotency && isUniqueViolation(error)) {
+      const responseRef = await resolveIdempotency(idempotency);
+      if (responseRef) {
+        const existing = await prisma.return.findUnique({ where: { id: responseRef }, select: { id: true, reference: true, refundableAmount: true, storeId: true } });
+        if (existing) {
+          assertStoreAccess(session, existing.storeId);
+          return { returnId: existing.id, reference: existing.reference, refundableAmount: existing.refundableAmount, replayed: true };
+        }
+      }
+    }
+    throw error;
+  }
 }
 
 /** Mark a return as physically received (goods in hand, waiting for inspection). */
@@ -157,6 +206,7 @@ export async function receiveReturn(session: ActiveSession, returnId: string) {
   return prisma.$transaction(async (tx) => {
     const record = await tx.return.findUnique({ where: { id: returnId } });
     if (!record) throw AppError.notFound('Return not found.');
+    assertStoreAccess(session, record.storeId);
     if (!['APPROVED', 'REQUESTED', 'IN_TRANSIT'].includes(record.status)) {
       throw AppError.invalidTransition(`A return in status ${record.status} cannot be received.`);
     }
@@ -170,6 +220,7 @@ export async function receiveReturn(session: ActiveSession, returnId: string) {
       entityId: returnId,
       storeId: record.storeId,
       summary: `Return ${record.reference} marked as physically received`,
+      required: true,
     });
     return { ok: true };
   });
@@ -200,8 +251,9 @@ export async function inspectReturn(session: ActiveSession, input: InspectionInp
       include: { items: true, order: true },
     });
     if (!record) throw AppError.notFound('Return not found.');
-    if (!['RECEIVED', 'INSPECTED'].includes(record.status)) {
-      throw AppError.invalidTransition('The return must be physically received before inspection.');
+    assertStoreAccess(session, record.storeId);
+    if (record.status !== 'RECEIVED') {
+      throw AppError.invalidTransition('Only a physically received return can be inspected. Inspection and its stock postings cannot be repeated.');
     }
 
     let restockCost = new Decimal(0);
@@ -332,6 +384,7 @@ export async function inspectReturn(session: ActiveSession, input: InspectionInp
       storeId: record.storeId,
       summary: `Return ${record.reference} inspected — restocked ${restockCost.toFixed(2)}, damaged ${damagedCost.toFixed(2)}`,
       metadata: { restockValue: restockValue.toFixed(2), damagedValue: damagedValue.toFixed(2) },
+      required: true,
     });
 
     return { ok: true, restockCost, damagedCost };
@@ -360,10 +413,40 @@ export async function createRefund(
   session: ActiveSession,
   input: RefundInput,
   options: { canException: boolean; payImmediately?: boolean } = { canException: false, payImmediately: true },
+  idempotency?: IdempotencyRequest,
 ) {
-  return prisma.$transaction(async (tx) => {
-    const order = await tx.order.findUnique({ where: { id: input.orderId }, include: { returnRecords: true } });
+  try {
+    return await prisma.$transaction(async (tx) => {
+      if (idempotency) {
+        const responseRef = await beginIdempotency(tx, idempotency);
+        if (responseRef) {
+          const existing = await tx.refund.findUnique({ where: { id: responseRef }, select: { id: true, reference: true, amount: true, isException: true, order: { select: { storeId: true } } } });
+          if (!existing) throw AppError.conflict('The refund linked to this submission key is no longer available.');
+          assertStoreAccess(session, existing.order.storeId);
+          return { refundId: existing.id, reference: existing.reference, amount: existing.amount, isException: existing.isException, replayed: true };
+        }
+      }
+
+      await lockOrderForAfterSales(tx, input.orderId);
+      const order = await tx.order.findUnique({ where: { id: input.orderId }, include: { returnRecords: true } });
     if (!order) throw AppError.notFound('Order not found.');
+    assertStoreAccess(session, order.storeId);
+
+    let returnRecord: { id: string; orderId: string; storeId: string | null; refundableAmount: Prisma.Decimal; status: string } | null = null;
+    if (input.returnId) {
+      returnRecord = await tx.return.findUnique({
+        where: { id: input.returnId },
+        select: { id: true, orderId: true, storeId: true, refundableAmount: true, status: true },
+      });
+      if (!returnRecord || returnRecord.orderId !== order.id) throw AppError.validation('The selected return does not belong to this order.');
+      assertStoreAccess(session, returnRecord.storeId);
+      if (['REJECTED', 'CANCELLED'].includes(returnRecord.status)) throw AppError.invalidTransition('A rejected or cancelled return cannot be refunded.');
+    }
+
+    if (input.exchangeId) {
+      const exchange = await tx.exchange.findUnique({ where: { id: input.exchangeId }, select: { id: true, orderId: true } });
+      if (!exchange || exchange.orderId !== order.id) throw AppError.validation('The selected exchange does not belong to this order.');
+    }
 
     const amount = roundMoney(toDecimal(input.amount));
     if (amount.lessThanOrEqualTo(0)) throw AppError.validation('Refund amount must be greater than zero.');
@@ -376,7 +459,17 @@ export async function createRefund(
         })
       )._sum.amount ?? 0,
     );
-    const maxRefundable = roundMoney(order.paidTotal.greaterThan(0) ? order.paidTotal.minus(previouslyRefunded) : order.grandTotal.minus(previouslyRefunded));
+    const orderRemaining = roundMoney(order.paidTotal.greaterThan(0) ? order.paidTotal.minus(previouslyRefunded) : order.grandTotal.minus(previouslyRefunded));
+    const returnRefunds = input.returnId
+      ? await tx.refund.aggregate({
+          where: { returnId: input.returnId, status: { in: ['APPROVED', 'PAID', 'PENDING'] } },
+          _sum: { amount: true },
+        })
+      : null;
+    const returnRemaining = returnRecord
+      ? roundMoney(returnRecord.refundableAmount.minus(returnRefunds?._sum.amount ?? 0))
+      : orderRemaining;
+    const maxRefundable = roundMoney(returnRemaining.lessThan(orderRemaining) ? returnRemaining : orderRemaining);
 
     if (amount.greaterThan(maxRefundable)) {
       if (!input.exception || !options.canException) {
@@ -437,12 +530,14 @@ export async function createRefund(
     if (input.returnId) {
       const record = await tx.return.findUnique({ where: { id: input.returnId } });
       if (record) {
+        const refundTotal = roundMoney(record.refundTotal.plus(amount));
+        const completesReturn = paid && record.status === 'INSPECTED' && refundTotal.greaterThanOrEqualTo(record.refundableAmount);
         await tx.return.update({
           where: { id: record.id },
           data: {
-            refundTotal: roundMoney(record.refundTotal.plus(amount)),
-            status: record.status === 'INSPECTED' ? 'COMPLETED' : record.status,
-            completedAt: record.status === 'INSPECTED' ? new Date() : record.completedAt,
+            refundTotal,
+            status: completesReturn ? 'COMPLETED' : record.status,
+            completedAt: completesReturn ? new Date() : record.completedAt,
           },
         });
       }
@@ -457,11 +552,26 @@ export async function createRefund(
         refund.isException ? ' (exception)' : ''
       }`,
       metadata: { maxRefundable: maxRefundable.toFixed(2), exception: refund.isException },
+      required: true,
     });
+    if (idempotency) await completeIdempotency(tx, idempotency, refund.id);
 
     logger.info('refund.created', { refundId: refund.id, amount: amount.toFixed(2), isException: refund.isException });
-    return { refundId: refund.id, reference, amount, isException: refund.isException };
-  });
+    return { refundId: refund.id, reference, amount, isException: refund.isException, replayed: false };
+    });
+  } catch (error) {
+    if (idempotency && isUniqueViolation(error)) {
+      const responseRef = await resolveIdempotency(idempotency);
+      if (responseRef) {
+        const existing = await prisma.refund.findUnique({ where: { id: responseRef }, select: { id: true, reference: true, amount: true, isException: true, order: { select: { storeId: true } } } });
+        if (existing) {
+          assertStoreAccess(session, existing.order.storeId);
+          return { refundId: existing.id, reference: existing.reference, amount: existing.amount, isException: existing.isException, replayed: true };
+        }
+      }
+    }
+    throw error;
+  }
 }
 
 export interface ExchangeInput {
@@ -484,13 +594,29 @@ export interface ExchangeInput {
  *  - The price difference (new value − returned value − charge) is added to or refunded
  *    to the customer. Positive = customer pays, negative = we refund.
  */
-export async function createExchange(session: ActiveSession, input: ExchangeInput) {
-  return prisma.$transaction(async (tx) => {
-    const order = await tx.order.findUnique({
+export async function createExchange(session: ActiveSession, input: ExchangeInput, idempotency?: IdempotencyRequest) {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      if (idempotency) {
+        const responseRef = await beginIdempotency(tx, idempotency);
+        if (responseRef) {
+          const existing = await tx.exchange.findUnique({ where: { id: responseRef }, select: { id: true, reference: true, priceDifference: true, order: { select: { storeId: true } } } });
+          if (!existing) throw AppError.conflict('The exchange linked to this submission key is no longer available.');
+          assertStoreAccess(session, existing.order.storeId);
+          return { exchangeId: existing.id, reference: existing.reference, priceDifference: existing.priceDifference, replayed: true };
+        }
+      }
+
+      await lockOrderForAfterSales(tx, input.orderId);
+      const order = await tx.order.findUnique({
       where: { id: input.orderId },
-      include: { items: true, returnRecords: { include: { items: true } } },
+      include: { items: true, returnRecords: { include: { items: true } }, exchanges: { include: { items: true } } },
     });
     if (!order) throw AppError.notFound('Order not found.');
+    assertStoreAccess(session, order.storeId);
+    if (!['DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_REQUESTED'].includes(order.status)) {
+      throw AppError.invalidTransition('Only delivered orders can be exchanged.');
+    }
     if (!input.returnedItems.length || !input.newItems.length) {
       throw AppError.validation('An exchange needs at least one returned item and one new item.');
     }
@@ -499,6 +625,13 @@ export async function createExchange(session: ActiveSession, input: ExchangeInpu
     for (const existing of order.returnRecords) {
       if (['REJECTED', 'CANCELLED'].includes(existing.status)) continue;
       for (const item of existing.items) {
+        previouslyReturned.set(item.orderItemId, (previouslyReturned.get(item.orderItemId) ?? new Decimal(0)).plus(item.quantity));
+      }
+    }
+    for (const exchange of order.exchanges) {
+      if (exchange.status === 'CANCELLED') continue;
+      for (const item of exchange.items) {
+        if (item.direction !== 'IN' || !item.orderItemId) continue;
         previouslyReturned.set(item.orderItemId, (previouslyReturned.get(item.orderItemId) ?? new Decimal(0)).plus(item.quantity));
       }
     }
@@ -660,10 +793,25 @@ export async function createExchange(session: ActiveSession, input: ExchangeInpu
         returnedCost: returnedCost.toFixed(2),
         outgoingCost: outgoingCost.toFixed(2),
       },
+      required: true,
     });
+    if (idempotency) await completeIdempotency(tx, idempotency, exchange.id);
 
-    return { exchangeId: exchange.id, reference, priceDifference, returnedValue, newValue, charge };
-  });
+    return { exchangeId: exchange.id, reference, priceDifference, returnedValue, newValue, charge, replayed: false };
+    });
+  } catch (error) {
+    if (idempotency && isUniqueViolation(error)) {
+      const responseRef = await resolveIdempotency(idempotency);
+      if (responseRef) {
+        const existing = await prisma.exchange.findUnique({ where: { id: responseRef }, select: { id: true, reference: true, priceDifference: true, order: { select: { storeId: true } } } });
+        if (existing) {
+          assertStoreAccess(session, existing.order.storeId);
+          return { exchangeId: existing.id, reference: existing.reference, priceDifference: existing.priceDifference, replayed: true };
+        }
+      }
+    }
+    throw error;
+  }
 }
 
 /** Mark a pending refund as paid (money actually disbursed). */
@@ -671,6 +819,7 @@ export async function payRefund(session: ActiveSession, refundId: string) {
   return prisma.$transaction(async (tx) => {
     const refund = await tx.refund.findUnique({ where: { id: refundId }, include: { order: true } });
     if (!refund) throw AppError.notFound('Refund not found.');
+    assertStoreAccess(session, refund.order.storeId);
     if (refund.status === 'PAID') return { alreadyPaid: true };
     if (refund.status !== 'APPROVED' && refund.status !== 'PENDING') {
       throw AppError.invalidTransition(`A ${refund.status.toLowerCase()} refund cannot be paid.`);
@@ -699,6 +848,7 @@ export async function payRefund(session: ActiveSession, refundId: string) {
       entityId: refund.id,
       storeId: refund.order.storeId,
       summary: `Refund ${refund.reference} marked paid (${refund.amount.toFixed(2)})`,
+      required: true,
     });
     await notify(tx, {
       type: 'SUCCESS',
@@ -716,6 +866,7 @@ export async function approveReturn(session: ActiveSession, returnId: string) {
   return prisma.$transaction(async (tx) => {
     const record = await tx.return.findUnique({ where: { id: returnId } });
     if (!record) throw AppError.notFound('Return not found.');
+    assertStoreAccess(session, record.storeId);
     if (record.status !== 'REQUESTED') throw AppError.invalidTransition('Only requested returns can be approved.');
     await tx.return.update({
       where: { id: returnId },
@@ -727,6 +878,7 @@ export async function approveReturn(session: ActiveSession, returnId: string) {
       entityId: returnId,
       storeId: record.storeId,
       summary: `Return ${record.reference} approved`,
+      required: true,
     });
     return { ok: true };
   });

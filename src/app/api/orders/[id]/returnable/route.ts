@@ -26,6 +26,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       include: {
         items: true,
         returnRecords: { include: { items: true } },
+        exchanges: { include: { items: true } },
       },
     });
     if (!order) throw AppError.notFound('Order not found.');
@@ -39,6 +40,13 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     for (const record of order.returnRecords) {
       if (['REJECTED', 'CANCELLED'].includes(record.status)) continue;
       for (const item of record.items) {
+        returned.set(item.orderItemId, (returned.get(item.orderItemId) ?? new Decimal(0)).plus(item.quantity));
+      }
+    }
+    for (const exchange of order.exchanges) {
+      if (exchange.status === 'CANCELLED') continue;
+      for (const item of exchange.items) {
+        if (item.direction !== 'IN' || !item.orderItemId) continue;
         returned.set(item.orderItemId, (returned.get(item.orderItemId) ?? new Decimal(0)).plus(item.quantity));
       }
     }

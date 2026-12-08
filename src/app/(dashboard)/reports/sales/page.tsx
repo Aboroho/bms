@@ -29,7 +29,7 @@ export default async function SalesReportPage({
         title="Sales & gross profit"
         description="Recognised at delivery. A returned parcel is excluded until it is re-inspected and sold again."
         breadcrumbs={[{ label: 'Reports', href: '/reports' }, { label: 'Sales' }]}
-        range={{ from: range.fromValue, to: range.toValue, storeId: range.storeId, stores: range.stores }}
+        range={{ from: range.fromValue, to: range.toValue, storeId: range.storeId, stores: range.stores, canAccessAllStores: range.session.canAccessAllStores }}
         exportHref="/api/export/sales"
         canExport={hasPermission(range.session, 'reports.export')}
       />

@@ -5,7 +5,7 @@ import { usePathname } from 'next/navigation';
 import { Menu, X } from 'lucide-react';
 import { useState } from 'react';
 import { SidebarNav } from './sidebar-nav';
-import type { NavGroup } from '@/lib/navigation';
+import { flattenNavigation, type NavGroup } from '@/lib/navigation';
 import { cn } from '@/lib/utilities/cn';
 
 export function MobileNav({ groups }: { groups: NavGroup[] }) {
@@ -42,8 +42,7 @@ export function MobileNav({ groups }: { groups: NavGroup[] }) {
 
       {/* Bottom tab bar for the four most-used operational screens */}
       <nav className="fixed inset-x-0 bottom-0 z-40 flex border-t bg-background pb-[env(safe-area-inset-bottom)] lg:hidden">
-        {groups
-          .flatMap((g) => g.items)
+        {flattenNavigation(groups)
           .filter((item) => item.mobile)
           .slice(0, 5)
           .map((item) => {

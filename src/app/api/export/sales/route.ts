@@ -1,4 +1,4 @@
-import { requirePermission, assertStoreAccess } from '@/lib/auth/context';
+import { requirePermission, resolveReportStoreId } from '@/lib/auth/context';
 import { fail } from '@/lib/http/api';
 import { AppError } from '@/lib/errors/app-error';
 import { recordExportAudit } from '@/lib/export/audit';
@@ -25,8 +25,7 @@ export async function GET(request: Request) {
 
     const from = getDateParam(url, 'from', new Date(new Date().getFullYear(), new Date().getMonth(), 1));
     const to = getDateParam(url, 'to', new Date(), { endOfDay: true });
-    const storeId = getStringParam(url, 'storeId');
-    if (storeId) assertStoreAccess(session, storeId);
+    const storeId = resolveReportStoreId(session, getStringParam(url, 'storeId'));
     if (to < from) throw AppError.validation('The end date must not be before the start date.');
 
     // Defensive cap: an unbounded export is how a shared-hosting account runs out of memory.

@@ -1,5 +1,6 @@
 'use server';
 
+import { createHash } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { requirePermission, hasPermission } from '@/lib/auth/context';
@@ -49,6 +50,7 @@ const quantityString = z.union([z.string(), z.number()]).transform((value, ctx) 
 
 export const orderFormSchema = z.object({
   storeId: z.string().min(1, 'Select a store'),
+  idempotencyKey: z.string().uuid('Refresh this form before submitting.'),
   orderType: z.enum(['ONLINE', 'IN_STORE', 'PREORDER']),
   salesChannelId: z.string().optional().nullable(),
   customerId: z.string().optional().nullable(),
@@ -96,6 +98,9 @@ export async function createOrderAction(raw: unknown): Promise<ActionResult<{ or
     if (input.discountType !== 'NONE' && !hasPermission(session, 'orders.discount')) {
       throw AppError.forbidden('Your role cannot apply order discounts.');
     }
+    if (input.items.some((item) => item.manualUnitPrice !== undefined && item.manualUnitPrice !== null) && !hasPermission(session, 'orders.discount')) {
+      throw AppError.forbidden('Your role cannot override product prices.');
+    }
     if (input.discountType !== 'NONE' && input.discountValue && !input.discountReason && Number(input.discountValue) > 0) {
       throw AppError.validation('A reason is required when applying a discount.');
     }
@@ -115,7 +120,7 @@ export async function createOrderAction(raw: unknown): Promise<ActionResult<{ or
       shippingPostcode: input.shippingPostcode || null,
       // Product pricing fields are resolved server-side from the catalogue inside
       // createOrder(); the client only supplies variant + quantity (+ manual price).
-      lines: input.items.map((item) => ({ variantId: item.variantId, quantity: item.quantity })),
+      lines: input.items.map((item) => ({ variantId: item.variantId, quantity: item.quantity, manualUnitPrice: item.manualUnitPrice ?? null })),
       discount:
         input.discountType !== 'NONE' && input.discountValue
           ? { type: input.discountType, value: input.discountValue, reason: input.discountReason ?? undefined }
@@ -125,10 +130,13 @@ export async function createOrderAction(raw: unknown): Promise<ActionResult<{ or
       customerNotes: input.customerNotes || null,
     };
 
-    const order = await createOrder(session, payload);
+    const order = await createOrder(session, payload, {
+      key: `order-create:${session.user.id}:${input.idempotencyKey}`,
+      requestHash: createHash('sha256').update(JSON.stringify(input)).digest('hex'),
+    });
 
-    let onHold = false;
-    if (input.confirmImmediately) {
+    let onHold = order.status === 'ON_HOLD';
+    if (!order.replayed && input.confirmImmediately) {
       const result = await confirmOrder(session, order.orderId);
       onHold = result.onHold;
     }
@@ -137,11 +145,13 @@ export async function createOrderAction(raw: unknown): Promise<ActionResult<{ or
     revalidatePath('/dashboard');
     return actionOk(
       { orderId: order.orderId, orderNumber: order.orderNumber, onHold },
-      onHold
-        ? `Order ${order.orderNumber} created but placed ON HOLD — stock was not available for every line.`
-        : input.confirmImmediately
-          ? `Order ${order.orderNumber} created and confirmed.`
-          : `Draft order ${order.orderNumber} created.`,
+      order.replayed
+        ? `Duplicate submission ignored — order ${order.orderNumber} already exists${order.status === 'DRAFT' ? ' and remains pending confirmation' : ''}.`
+        : onHold
+          ? `Order ${order.orderNumber} created but placed ON HOLD — stock was not available for every line.`
+          : input.confirmImmediately
+            ? `Order ${order.orderNumber} created and confirmed.`
+            : `Draft order ${order.orderNumber} created.`,
     );
   });
 }

@@ -33,7 +33,7 @@ names where it is enforced, because a rule that only lives in a document is a ru
 | # | Rule | Enforced in |
 | --- | --- | --- |
 | R1 | Only delivered quantity is returnable; the cap is **delivered minus already returned** (excluding rejected returns). | `createReturn`, `GET /api/orders/:id/returnable` |
-| R2 | A return moves through `REQUESTED → APPROVED → (IN_TRANSIT) → RECEIVED → INSPECTED → COMPLETED`. Stock does **not** move until inspection. | `return-service` |
+| R2 | A return moves through `REQUESTED → APPROVED → (IN_TRANSIT) → RECEIVED → INSPECTED → COMPLETED`. Inspection is accepted only from `RECEIVED`; stock does **not** move before inspection or on a repeated inspection. | `return-service` |
 | R3 | Inspection decides stock: `GOOD` returns to saleable, `DAMAGED`/`UNSALEABLE` go to the damaged bin and are written off at cost, `MISSING` moves nothing (the parcel lacked it). | `inspectReturn` |
 | R4 | The refundable amount is the original line value including its share of the order discount — not the current price. | `postSalesReturn` |
 | R5 | A refund can never exceed what the customer actually paid on that order. | `createRefund` |
@@ -42,17 +42,19 @@ names where it is enforced, because a rule that only lives in a document is a ru
 | R8 | A refund marked "not paid immediately" is `APPROVED` (a liability) and only becomes cash when `payRefund` runs. | `payRefund` |
 | R9 | An exchange is **not** a refund and **not** a plain sale. The returned units are reversed at the price the customer paid (`4100`), the replacement is a counter sale on the order's own revenue account, the handling fee is income (`4030`), and only the price difference moves cash (`1010`). | `postExchange` |
 | R10 | Exchange stock is posted as its own entry: returned units back into `1200` at the cost the order recorded, replacement out at today's weighted average. A stock failure must not leave the ledger claiming cash that never moved. | `postExchangeStock` |
+| R11 | Return, exchange and refund creation use a user-scoped UUID key and request hash reserved in the same transaction as the business write. Replaying the same request returns the original result; reusing a key for changed details conflicts. Keys expire after 30 days, and return/exchange/refund creation locks the original order against concurrent after-sales creation. | `idempotency.ts`, `return-service.ts` |
+| R12 | Creating a return, completing an exchange, receiving/inspecting a return, recording a refund and marking a refund paid require audit writes; a failed required audit aborts the transaction. | `return-service.ts`, `recordAudit` |
 
 ### Every screen is gated on the permission it advertises
 
-Hiding a sidebar link is a convenience, not access control — the URL is still typeable. Every
-dashboard page calls `requirePermission(...)` with the same code its navigation entry declares,
-and `tests/unit/page-authorization.test.ts` reads the page files to prove it. `requireAuth()`
-alone proves only that the visitor is signed in. The exceptions are personal screens (`/account`,
-`/notifications`), which every signed-in user must reach whatever their role.
+Hiding a sidebar link is a convenience, not access control — the URL is still typeable. Dashboard pages call `requirePermission(...)` with the same code their navigation entry declares, or use the shared `prepareReport()` gate for report pages; `tests/unit/page-authorization.test.ts` reads the source to prove it. `requireAuth()` alone proves only that the visitor is signed in. The exceptions are personal screens (`/account`, `/notifications`), which every signed-in user must reach whatever their role.
 
 The same principle covers actions: `createExchangeAction` needs `returns.manage` **and**
-`exchanges.manage`, because an exchange writes off cost and hands out new stock.
+`exchanges.manage`, because an exchange writes off cost and hands out new stock. Returns,
+exchanges and order-level refunds can be started from the original order detail. A refund created
+from a return detail stays linked to that return and is capped by both its remaining entitlement
+and the order-level paid amount; every refund is also visible in the source order's history. These
+are not primary sidebar workflows.
 
 ## 4. Stock
 
@@ -110,7 +112,7 @@ The same principle covers actions: `createExchangeAction` needs `returns.manage`
 | --- | --- | --- |
 | X1 | Every server action and page re-checks permissions; hiding a button is not security. | `requirePermission` |
 | X2 | ADMIN implicitly holds all permissions; the last active administrator cannot be suspended or disabled. | `hasPermission`, `setUserStatusAction` |
-| X3 | A user with no store access sees no stock, orders or reports. | `storeScope` / `assertStoreAccess` |
+| X3 | A user with no store access sees no stock, orders or reports. Restricted report pages and CSV exports resolve the active assigned store (or first assigned store) by default; an explicitly requested unassigned store is denied, never interpreted as all stores. Store-filtered courier settlement totals include only lines matched to in-scope orders; unallocated batch money is not attributed to a store. | `storeScope`, `assertStoreAccess`, `resolveReportStoreId`, `prepareReport`, `paymentReport`, `codSettlementReport` |
 | X4 | Deactivating a store requires it to hold no stock and no open orders. | `setStoreActiveAction` |
 | X5 | Password changes revoke all other sessions; a reset forces a change at next login. | `changePasswordAction`, `resetPasswordAction` |
 | X6 | Discounts, overrides, refunds above the cap, period changes, setting changes and stock write-offs are all audited with actor, reason and previous value. | `recordAudit` |

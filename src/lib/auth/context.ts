@@ -51,6 +51,20 @@ export function assertStoreAccess(session: ActiveSession, storeId: string | null
  * Resolve the store a write should target, enforcing access.
  * `requested` may come from the UI; it is never trusted on its own.
  */
+/** Resolve the store used by a report/export without ever treating missing access as "all stores". */
+export function resolveReportStoreId(session: ActiveSession, requested?: string | null): string | null {
+  if (session.canAccessAllStores) return requested || null;
+  if (session.accessibleStoreIds.length === 0) {
+    throw AppError.forbidden('Your account is not assigned to a store.');
+  }
+  if (requested) {
+    assertStoreAccess(session, requested);
+    return requested;
+  }
+  if (session.activeStoreId && session.accessibleStoreIds.includes(session.activeStoreId)) return session.activeStoreId;
+  return session.accessibleStoreIds[0] ?? null;
+}
+
 export function resolveStoreId(
   session: ActiveSession,
   requested?: string | null,

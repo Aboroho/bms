@@ -27,7 +27,7 @@ export default async function InventoryReportPage({
         title="Inventory valuation"
         description="Stock valued at the store's weighted-average cost, cross-checked against the 1200 Inventory ledger account."
         breadcrumbs={[{ label: 'Reports', href: '/reports' }, { label: 'Inventory' }]}
-        range={{ from: range.fromValue, to: range.toValue, storeId: range.storeId, stores: range.stores }}
+        range={{ from: range.fromValue, to: range.toValue, storeId: range.storeId, stores: range.stores, canAccessAllStores: range.session.canAccessAllStores }}
         exportHref="/api/export/inventory"
         canExport={hasPermission(range.session, 'reports.export')}
       />

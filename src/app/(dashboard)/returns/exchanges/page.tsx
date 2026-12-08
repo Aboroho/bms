@@ -1,14 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { ArrowLeftRight, Plus } from 'lucide-react';
+import { ArrowLeftRight } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { Pagination } from '@/components/shared/pagination';
 import { Money } from '@/components/shared/money';
-import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { requirePermission, hasPermission } from '@/lib/auth/context';
+import { hasPermission, requirePermission } from '@/lib/auth/context';
 import { prisma } from '@/lib/db/prisma';
 import { DEFAULT_PAGE_SIZE, getInt, pageToSkip } from '@/lib/http/params';
 import { formatStamp } from '@/lib/formatting/date';
@@ -24,6 +23,7 @@ export default async function ExchangesPage({
   const session = await requirePermission('returns.view');
   const params = await searchParams;
   const page = getInt(params, 'page', 1, { min: 1 });
+  const canOpenOrder = hasPermission(session, 'orders.view');
   // Exchange carries no storeId of its own; scope through the order it belongs to.
   const scope = session.canAccessAllStores ? {} : { order: { storeId: { in: session.accessibleStoreIds } } };
 
@@ -50,15 +50,7 @@ export default async function ExchangesPage({
           { label: 'Returns', href: '/returns' },
           { label: 'Exchanges' },
         ]}
-        actions={
-          hasPermission(session, ['returns.manage', 'exchanges.manage']) ? (
-            <Button asChild size="sm">
-              <Link href="/returns/exchanges/new">
-                <Plus className="size-4" /> New exchange
-              </Link>
-            </Button>
-          ) : null
-        }
+        actions={<p className="text-xs text-muted-foreground">Start an exchange from the original order details.</p>}
       />
 
       <Card>
@@ -66,14 +58,7 @@ export default async function ExchangesPage({
           <EmptyState
             icon={ArrowLeftRight}
             title="No exchanges yet"
-            description="An exchange records both halves in one transaction: the returned units come back into stock and the replacement leaves it."
-            action={
-              hasPermission(session, ['returns.manage', 'exchanges.manage']) ? (
-                <Button asChild size="sm">
-                  <Link href="/returns/exchanges/new">Record an exchange</Link>
-                </Button>
-              ) : undefined
-            }
+            description="An exchange records both halves in one transaction. Open the original order details to start one."
           />
         ) : (
           <Table>
@@ -106,9 +91,11 @@ export default async function ExchangesPage({
                       <span className="block text-2xs text-muted-foreground">{exchange.reason.slice(0, 40)}</span>
                     </TableCell>
                     <TableCell>
-                      <Link href={`/orders/${exchange.order.id}`} className="text-xs hover:underline">
-                        {exchange.order.orderNumber}
-                      </Link>
+                      {canOpenOrder ? (
+                        <Link href={`/orders/${exchange.order.id}`} className="text-xs hover:underline">{exchange.order.orderNumber}</Link>
+                      ) : (
+                        <span className="text-xs">{exchange.order.orderNumber}</span>
+                      )}
                     </TableCell>
                     <TableCell className="max-w-[150px] truncate text-xs">{exchange.order.customerName}</TableCell>
                     <TableCell className="text-right text-xs tabular">

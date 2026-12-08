@@ -80,7 +80,7 @@ prisma/
 src/
   app/
     (auth)/login/          login screen
-    (dashboard)/           63 pages behind the app shell
+    (dashboard)/           82 pages behind the app shell
     api/                   auth, search endpoints, media streaming, cron jobs
   components/
     ui/                    primitives (button, dialog, table, badge…) — no business logic
@@ -123,11 +123,11 @@ Every route in the sidebar exists and is functional:
 | Fulfilment | courier consignments, COD settlements with line-by-line matching |
 | Stock | products, inventory, adjustments, transfers, stock counts, production |
 | Buying | purchases (landed cost, partial receiving), suppliers (ledger), expenses |
-| Finance | accounting (COA, journals, periods), reports (P&L, balance sheet, ledger, valuation, payables, COD ageing) |
+| Finance | accounting (COA, journals, periods), reports (P&L, balance sheet, ledger, orders, purchases, courier, payments, expenses, profitability, valuation, payables, COD ageing) |
 | Administration | stores, users, roles & permissions, audit trail, background jobs, settings, notifications, account |
 
-Numbers, not adjectives: **63 pages, 16 API handlers, 15 server-action files, 75 models,
-161 passing unit tests, `tsc` clean, `next build` clean.**
+Numbers, not adjectives: **82 dashboard pages, 17 API handlers, 15 server-action files, 75 models,
+168 passing unit tests, `tsc` clean, and a successful sandbox build.** The production build exits zero but logs expected Prisma stub-engine warnings during static generation; real database execution remains unverified.
 
 Deliberately **not** built yet (see `docs/IMPLEMENTATION_PROGRESS.md` §9): PDF documents, and the
 service-level integration tier that needs a real MySQL instance. Every screen named in the
@@ -164,7 +164,7 @@ If you change this system, keep these true:
 ## Testing
 
 ```bash
-npm test            # vitest, 161 tests, no database required
+npm test            # vitest, 168 tests, no database required
 npm run doctor      # preflight: env, Prisma engine, migrations, seed state
 npm run typecheck   # tsc --noEmit
 npm run verify:all  # schema SQL + typecheck + tests

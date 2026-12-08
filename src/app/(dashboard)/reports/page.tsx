@@ -1,13 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { FileBarChart, TrendingUp, Scale, Wallet, Package, Receipt, Users } from 'lucide-react';
-import { PageHeader } from '@/components/shared/page-header';
 import { Money } from '@/components/shared/money';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { ReportRange } from '@/components/reports/report-range';
-import { hasPermission, requirePermission } from '@/lib/auth/context';
-import { prisma } from '@/lib/db/prisma';
-import { getString } from '@/lib/http/params';
+import { ReportPageHeader, prepareReport } from '@/components/reports/report-shell';
 import {
   salesReport,
   profitAndLoss,
@@ -21,51 +17,39 @@ import {
 export const metadata: Metadata = { title: 'Reports' };
 export const dynamic = 'force-dynamic';
 
-function defaultRange() {
-  const now = new Date();
-  const from = new Date(now.getFullYear(), now.getMonth(), 1);
-  return { from, to: now };
-}
-
 export default async function ReportsPage({
   searchParams,
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const session = await requirePermission('reports.view');
   const params = await searchParams;
-  const storeId = getString(params, 'storeId') || (session.canAccessAllStores ? null : session.accessibleStoreIds[0] ?? null);
-  const fallback = defaultRange();
-  const fromParam = getString(params, 'from');
-  const toParam = getString(params, 'to');
-  const from = fromParam ? new Date(`${fromParam}T00:00:00`) : fallback.from;
-  const to = toParam ? new Date(`${toParam}T23:59:59`) : fallback.to;
-
-  const stores = await prisma.store.findMany({ where: { isActive: true }, orderBy: { code: 'asc' }, select: { id: true, code: true, name: true } });
+  const range = await prepareReport(params);
+  const { from, to, storeId } = range;
+  const storeIds = storeId ? [storeId] : undefined;
 
   const [sales, pl, tb, valuation, payables, receivables, stores_pl] = await Promise.all([
-    hasPermission(session, 'reports.view') ? salesReport({ from, to, storeId, groupBy: 'day' }) : null,
+    salesReport({ from, to, storeId, groupBy: 'day' }),
     profitAndLoss({ from, to, storeId }),
     trialBalance({ from, to, storeId }),
     inventoryValuation({ storeId }),
-    supplierPayables(),
-    courierReceivables(),
-    storeProfitability({ from, to }),
+    supplierPayables({ storeIds, includeOpeningBalances: !storeIds }),
+    courierReceivables({ from, to, storeId, storeIds }),
+    storeProfitability({ from, to, storeId }),
   ]);
+
+  const reportHref = (path: string) => {
+    const query = new URLSearchParams({ from: range.fromValue, to: range.toValue });
+    if (storeId) query.set('storeId', storeId);
+    return `${path}?${query.toString()}`;
+  };
 
   return (
     <div className="space-y-4">
-      <PageHeader
+      <ReportPageHeader
         title="Reports"
-        description="Management information derived from the ledger and the operational records — both must agree."
+        description="Management information derived from posted journal entries and operational records."
         breadcrumbs={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Reports' }]}
-      />
-
-      <ReportRange
-        from={(fromParam || from.toISOString().slice(0, 10))}
-        to={(toParam || to.toISOString().slice(0, 10))}
-        storeId={storeId ?? ''}
-        stores={stores}
+        range={{ from: range.fromValue, to: range.toValue, storeId, stores: range.stores, canAccessAllStores: range.session.canAccessAllStores }}
       />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -126,7 +110,7 @@ export default async function ReportsPage({
                 <Row label="Gross profit" value={<Money value={sales.totals.grossProfit} />} strong />
               </div>
             ) : null}
-            <Button link="/reports/sales" label="Open sales report" />
+            <Button link={reportHref("/reports/sales")} label="Open sales report" />
           </CardContent>
         </Card>
 
@@ -145,8 +129,8 @@ export default async function ReportsPage({
               <Row label="Trial balance" value={tb.balanced ? 'balanced' : 'error'} />
             </div>
             <div className="mt-2 flex flex-wrap gap-1">
-              <Button link="/reports/financials" label="Statements" />
-              <Button link="/reports/ledger" label="Ledger" />
+              <Button link={reportHref("/reports/financials")} label="Statements" />
+              <Button link={reportHref("/reports/ledger")} label="Ledger" />
             </div>
           </CardContent>
         </Card>
@@ -169,7 +153,7 @@ export default async function ReportsPage({
                 strong={!valuation.reconciles}
               />
             </div>
-            <Button link="/reports/inventory" label="Valuation detail" />
+            <Button link={reportHref("/reports/inventory")} label="Valuation detail" />
           </CardContent>
         </Card>
 
@@ -185,7 +169,7 @@ export default async function ReportsPage({
               <Row label="Suppliers owing" value={String(payables.rows.length)} />
               <Row label="Outstanding" value={<Money value={payables.total} />} strong />
             </div>
-            <Button link="/reports/payables" label="Payables detail" />
+            <Button link={reportHref("/reports/payables")} label="Payables detail" />
           </CardContent>
         </Card>
 
@@ -202,7 +186,7 @@ export default async function ReportsPage({
               <Row label="Gross COD" value={<Money value={receivables.grossTotal} />} />
               <Row label="Expected net" value={<Money value={receivables.expectedNet} />} strong />
             </div>
-            <Button link="/reports/cod" label="COD ageing" />
+            <Button link={reportHref("/reports/cod")} label="COD ageing" />
           </CardContent>
         </Card>
 
@@ -220,6 +204,21 @@ export default async function ReportsPage({
                 <Row key={row.storeId} label={row.store} value={<Money value={row.netProfit} />} />
               ))}
             </div>
+            <Button link={reportHref('/reports/profitability')} label="Open store detail" />
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Operational reports</CardTitle>
+            <CardDescription>Purchases, courier activity, payouts, expenses and order lifecycle.</CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-x-3 gap-y-1">
+            <Button link={reportHref('/reports/purchases')} label="Purchases" />
+            <Button link={reportHref('/reports/courier')} label="Courier" />
+            <Button link={reportHref('/reports/payments')} label="Courier payments" />
+            <Button link={reportHref('/reports/expenses')} label="Expenses" />
+            <Button link={reportHref('/reports/orders')} label="Orders" />
           </CardContent>
         </Card>
       </div>

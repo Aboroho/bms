@@ -44,12 +44,14 @@ export function ProductPicker({
   value,
   onChange,
   error,
+  canOverridePrice = false,
   onAddFee: _onAddFee,
 }: {
   storeId: string;
   value: PickerLine[];
   onChange: (lines: PickerLine[]) => void;
   error?: string;
+  canOverridePrice?: boolean;
   onAddFee?: (label: string) => void;
 }) {
   const [query, setQuery] = useState('');
@@ -286,19 +288,25 @@ export function ProductPicker({
                 </div>
 
                 <div className="w-24">
-                  <Input
-                    value={line.manualUnitPrice ?? ''}
-                    placeholder={formatMoney(line.discountPrice ?? line.price, 'BDT', { withSymbol: false })}
-                    onChange={(event) =>
-                      updateLine(line.variantId, { manualUnitPrice: event.target.value.replace(/[^\d.]/g, '') })
-                    }
-                    className="h-8 text-right tabular"
-                    inputMode="decimal"
-                    aria-label={`Unit price for ${line.productName}`}
-                  />
-                  {line.manualUnitPrice && Number(line.manualUnitPrice) !== Number(line.price) ? (
-                    <p className="mt-0.5 text-right text-2xs text-warning">overridden</p>
-                  ) : null}
+                  {canOverridePrice ? (
+                    <>
+                      <Input
+                        value={line.manualUnitPrice ?? ''}
+                        placeholder={formatMoney(line.discountPrice ?? line.price, 'BDT', { withSymbol: false })}
+                        onChange={(event) =>
+                          updateLine(line.variantId, { manualUnitPrice: event.target.value.replace(/[^\d.]/g, '') })
+                        }
+                        className="h-8 text-right tabular"
+                        inputMode="decimal"
+                        aria-label={`Unit price for ${line.productName}`}
+                      />
+                      {line.manualUnitPrice && Number(line.manualUnitPrice) !== Number(line.price) ? (
+                        <p className="mt-0.5 text-right text-2xs text-warning">overridden</p>
+                      ) : null}
+                    </>
+                  ) : (
+                    <p className="text-right text-xs tabular">{formatMoney(line.discountPrice ?? line.price)}</p>
+                  )}
                 </div>
 
                 <div className="w-20 text-right text-sm font-medium tabular">{formatMoney(lineTotal(line))}</div>

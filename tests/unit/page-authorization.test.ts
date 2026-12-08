@@ -10,7 +10,7 @@
  * instead of shipping quietly. This is the same shape as `navigation.test.ts`: it turns a
  * convention nobody re-reads into a test that runs on every commit.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { NAV_GROUPS } from '@/lib/navigation';
@@ -47,10 +47,16 @@ describe('page authorization', () => {
     for (const item of navItems) {
       const source = pageSource(item.href);
       expect(source, `no page for ${item.href}`).not.toBeNull();
+      const key = item.href.replace(/^\//, '');
+      if (SESSION_ONLY.has(key)) {
+        expect(source!.includes('requireAuth') || source!.includes('requirePermission'), `${key} has no session check`).toBe(true);
+        continue;
+      }
       const expected = VIEW_GATE_OVERRIDES[item.href]?.permission ?? item.permission;
+      const sharedReportGate = item.href.startsWith('/reports') && source!.includes('prepareReport');
       expect(
-        source!.includes(`requirePermission('${expected}')`),
-        `${item.href} must call requirePermission('${expected}') — requireAuth() alone lets any signed-in user open it`,
+        source!.includes(`requirePermission('${expected}')`) || (expected === 'reports.view' && sharedReportGate),
+        `${item.href} must enforce ${expected} directly or through the shared report shell — requireAuth() alone lets any signed-in user open it`,
       ).toBe(true);
       // Even with a looser view gate, the nav permission must still be checked for the actions.
       if (expected !== item.permission) {
@@ -65,6 +71,7 @@ describe('page authorization', () => {
       const source = pageSource(item.href);
       if (!source) continue;
       const key = item.href.replace(/^\//, '');
+      if (item.href.startsWith('/reports') && source.includes('prepareReport')) continue;
       if (SESSION_ONLY.has(key)) {
         expect(source.includes('requireAuth') || source.includes('requirePermission'), `${key} has no session check`).toBe(true);
         continue;
@@ -96,16 +103,53 @@ describe('page authorization', () => {
     }
   });
 
-  it('the financial reports are gated where they are built', () => {
-    // These four pages share `prepareReport`; the gate lives there so a new report inherits it.
+  it('every report page uses the shared reports.view gate', () => {
     const shell = readFileSync(path.resolve(__dirname, '../../src/components/reports/report-shell.tsx'), 'utf8');
     expect(shell).toContain("requirePermission('reports.view')");
-    for (const report of ['financials', 'inventory', 'ledger', 'sales']) {
-      const source = readFileSync(path.join(APP_DIR, 'reports', report, 'page.tsx'), 'utf8');
-      expect(source, `reports/${report} must use prepareReport`).toContain('prepareReport');
+    for (const report of ['page', 'sales', 'orders', 'financials', 'inventory', 'ledger', 'payables', 'cod', 'purchases', 'courier', 'payments', 'expenses', 'profitability']) {
+      const file = report === 'page' ? path.join(APP_DIR, 'reports/page.tsx') : path.join(APP_DIR, 'reports', report, 'page.tsx');
+      const source = readFileSync(file, 'utf8');
+      expect(source, `${file} must use prepareReport`).toContain('prepareReport');
     }
-    expect(readFileSync(path.join(APP_DIR, 'reports/cod/page.tsx'), 'utf8')).toContain("requirePermission('reports.view')");
-    expect(readFileSync(path.join(APP_DIR, 'reports/payables/page.tsx'), 'utf8')).toContain("requirePermission('reports.view')");
+  });
+
+  it('every CSV export enforces permission and a safe report-store default', () => {
+    const exportDir = path.resolve(__dirname, '../../src/app/api/export');
+    const routes = readdirSync(exportDir).map((name) => path.join(exportDir, name, 'route.ts'));
+    expect(routes.length).toBeGreaterThan(0);
+    for (const route of routes) {
+      const source = readFileSync(route, 'utf8');
+      expect(source, `${route} must require reports.export`).toContain("requirePermission('reports.export')");
+      expect(source, `${route} must resolve a store scope for restricted users`).toContain('resolveReportStoreId');
+    }
+  });
+
+  it('COD settlement report limits batches, line items and totals to the selected stores', () => {
+    const reportSource = readFileSync(path.resolve(__dirname, '../../src/modules/reports/report-service.ts'), 'utf8');
+    const start = reportSource.indexOf('export async function codSettlementReport(');
+    const end = reportSource.indexOf('/** Stock integrity:', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const source = reportSource.slice(start, end);
+
+    expect(source).toContain('storeIds?: string[]');
+    expect(source).toContain('const requestedStoreIds = storeId ? [storeId] : range.storeIds');
+    expect(source).toContain('orders: { some: { matchedOrderId: { in: scopedOrderIds } } }');
+    expect(source).toContain('where: { matchedOrderId: { in: scopedOrderIds } }');
+    expect(source).toContain('line.collectedAmount');
+    expect(source).toContain('unallocatedAmount: roundMoney(0)');
+  });
+
+  it('order detail offers refunds through the returns.refund-gated server action', () => {
+    const orderSource = readFileSync(path.join(APP_DIR, 'orders/[id]/page.tsx'), 'utf8');
+    const refundDialog = readFileSync(path.resolve(__dirname, '../../src/components/returns/refund-dialog.tsx'), 'utf8');
+    const actions = readFileSync(path.resolve(__dirname, '../../src/server/actions/return-actions.ts'), 'utf8');
+
+    expect(orderSource).toContain("hasPermission(session, 'returns.refund')");
+    expect(orderSource).toContain('<OrderRefundAction');
+    expect(orderSource).toContain('remainingOrderRefund.toFixed(2)');
+    expect(refundDialog).toContain('createRefundAction');
+    expect(actions).toContain("requirePermission('returns.refund')");
   });
 
   it('every permission a page checks is a real catalogue code', () => {

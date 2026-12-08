@@ -29,7 +29,7 @@ export default async function FinancialsPage({
         title="Profit & loss and balance sheet"
         description="Both statements are computed from the same posted journal lines — they cannot disagree with the ledger."
         breadcrumbs={[{ label: 'Reports', href: '/reports' }, { label: 'Financials' }]}
-        range={{ from: range.fromValue, to: range.toValue, storeId: range.storeId, stores: range.stores }}
+        range={{ from: range.fromValue, to: range.toValue, storeId: range.storeId, stores: range.stores, canAccessAllStores: range.session.canAccessAllStores }}
         exportHref="/api/export/financials"
         canExport={hasPermission(range.session, 'reports.export')}
       />

@@ -1,7 +1,8 @@
 import 'server-only';
 import { PageHeader } from '@/components/shared/page-header';
 import { ReportRange } from '@/components/reports/report-range';
-import { requirePermission } from '@/lib/auth/context';
+import { requirePermission, resolveReportStoreId } from '@/lib/auth/context';
+import { AppError } from '@/lib/errors/app-error';
 import { prisma } from '@/lib/db/prisma';
 import { getString } from '@/lib/http/params';
 
@@ -20,13 +21,20 @@ export async function prepareReport(params: Record<string, string | string[] | u
   const toParam = getString(params, 'to');
   const requestedStore = getString(params, 'storeId');
 
-  const from = fromParam ? new Date(`${fromParam}T00:00:00`) : new Date(now.getFullYear(), now.getMonth(), 1);
-  const to = toParam ? new Date(`${toParam}T23:59:59.999`) : now;
+  const parseDate = (value: string | undefined, key: string, endOfDay: boolean, fallback: Date) => {
+    if (!value) return fallback;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw AppError.validation(`"${key}" must be a date in YYYY-MM-DD form.`);
+    const parsed = new Date(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+      throw AppError.validation(`"${key}" is not a valid date.`);
+    }
+    return parsed;
+  };
+  const from = parseDate(fromParam, 'from', false, new Date(now.getFullYear(), now.getMonth(), 1));
+  const to = parseDate(toParam, 'to', true, now);
+  if (to < from) throw AppError.validation('The end date must not be before the start date.');
 
-  let storeId: string | null = requestedStore || null;
-  if (!session.canAccessAllStores) {
-    storeId = requestedStore && session.accessibleStoreIds.includes(requestedStore) ? requestedStore : (session.accessibleStoreIds[0] ?? null);
-  }
+  const storeId = resolveReportStoreId(session, requestedStore);
 
   const stores = await prisma.store.findMany({
     where: session.canAccessAllStores ? { isActive: true } : { id: { in: session.accessibleStoreIds } },
@@ -40,6 +48,7 @@ export async function prepareReport(params: Record<string, string | string[] | u
     to,
     storeId,
     stores,
+    canAccessAllStores: session.canAccessAllStores,
     fromValue: fromParam || from.toISOString().slice(0, 10),
     toValue: toParam || to.toISOString().slice(0, 10),
   };
@@ -52,13 +61,15 @@ export function ReportPageHeader({
   range,
   exportHref,
   canExport,
+  showDates = true,
 }: {
   title: string;
   description: string;
   breadcrumbs: Array<{ label: string; href?: string }>;
-  range: { from: string; to: string; storeId: string | null; stores: Array<{ id: string; code: string; name: string }> };
+  range: { from: string; to: string; storeId: string | null; stores: Array<{ id: string; code: string; name: string }>; canAccessAllStores: boolean };
   exportHref?: string;
   canExport?: boolean;
+  showDates?: boolean;
 }) {
   return (
     <>
@@ -68,6 +79,8 @@ export function ReportPageHeader({
         to={range.to}
         storeId={range.storeId ?? ''}
         stores={range.stores}
+        allowAllStores={range.canAccessAllStores}
+        showDates={showDates}
         exportHref={exportHref}
         canExport={canExport}
       />

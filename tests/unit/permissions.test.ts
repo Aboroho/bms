@@ -4,7 +4,7 @@
  * a role actually carries it.
  */
 import { describe, expect, it } from 'vitest';
-import { hasAnyPermission, hasPermission } from '@/lib/auth/context';
+import { hasAnyPermission, hasPermission, resolveReportStoreId } from '@/lib/auth/context';
 import type { ActiveSession } from '@/lib/auth/session';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -39,6 +39,27 @@ function session(overrides: Partial<ActiveSession> = {}): ActiveSession {
     ...overrides,
   };
 }
+
+describe('resolveReportStoreId', () => {
+  it('keeps all-store access unfiltered unless a store was explicitly selected', () => {
+    const allStores = session({ canAccessAllStores: true, accessibleStoreIds: [] });
+    expect(resolveReportStoreId(allStores)).toBeNull();
+    expect(resolveReportStoreId(allStores, 'store-2')).toBe('store-2');
+  });
+
+  it('defaults a restricted user to their active accessible store, then the first assigned store', () => {
+    expect(resolveReportStoreId(session({ accessibleStoreIds: ['store-1', 'store-2'], activeStoreId: 'store-2' }))).toBe('store-2');
+    expect(resolveReportStoreId(session({ accessibleStoreIds: ['store-1', 'store-2'], activeStoreId: null }))).toBe('store-1');
+  });
+
+  it('rejects a requested store outside the user scope', () => {
+    expect(() => resolveReportStoreId(session(), 'store-2')).toThrow(/access/i);
+  });
+
+  it('does not interpret an empty store assignment as access to every store', () => {
+    expect(() => resolveReportStoreId(session({ accessibleStoreIds: [] }))).toThrow(/not assigned/i);
+  });
+});
 
 describe('hasPermission', () => {
   it('grants a permission the session actually carries', () => {

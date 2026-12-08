@@ -1,12 +1,11 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { ArrowLeftRight, Plus, Undo2 } from 'lucide-react';
+import { Undo2 } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { FilterSelect } from '@/components/shared/filter-select';
 import { Pagination } from '@/components/shared/pagination';
 import { Money } from '@/components/shared/money';
 import { StatusBadge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -27,6 +26,7 @@ export default async function ReturnsPage({
   const params = await searchParams;
   const page = getInt(params, 'page', 1, { min: 1 });
   const status = getEnum(params, 'status', ['REQUESTED', 'APPROVED', 'IN_TRANSIT', 'RECEIVED', 'INSPECTED', 'COMPLETED', 'REJECTED'] as const);
+  const canOpenOrder = hasPermission(session, 'orders.view');
 
   const storeIds = session.canAccessAllStores ? undefined : session.accessibleStoreIds;
   const where = {
@@ -63,22 +63,7 @@ export default async function ReturnsPage({
         title="Returns & exchanges"
         description="Returns are only restocked after inspection — good units back to saleable, damaged units written off."
         breadcrumbs={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Returns' }]}
-        actions={
-          hasPermission(session, 'returns.manage') ? (
-            <div className="flex gap-2">
-              <Button asChild size="sm" variant="outline">
-                <Link href="/returns/exchanges/new">
-                  <ArrowLeftRight className="size-4" /> New exchange
-                </Link>
-              </Button>
-              <Button asChild size="sm">
-                <Link href="/returns/new">
-                  <Plus className="size-4" /> New return
-                </Link>
-              </Button>
-            </div>
-          ) : null
-        }
+        actions={<p className="text-xs text-muted-foreground">Start a return or exchange from the original order details.</p>}
       />
 
       <div className="flex flex-wrap gap-1.5">
@@ -127,14 +112,7 @@ export default async function ReturnsPage({
           <EmptyState
             icon={Undo2}
             title={status ? 'No returns in this state' : 'No returns yet'}
-            description="Create a return from a delivered order. Nothing is restocked until the item is inspected."
-            action={
-              hasPermission(session, 'returns.manage') ? (
-                <Button asChild size="sm">
-                  <Link href="/returns/new">Record a return</Link>
-                </Button>
-              ) : undefined
-            }
+            description="Open the original order details to start a return. Nothing is restocked until the item is inspected."
           />
         ) : (
           <Table>
@@ -166,9 +144,11 @@ export default async function ReturnsPage({
                       <span className="block text-2xs text-muted-foreground">{record.reason.slice(0, 40)}</span>
                     </TableCell>
                     <TableCell>
-                      <Link href={`/orders/${record.order.id}`} className="text-xs hover:underline">
-                        {record.order.orderNumber}
-                      </Link>
+                      {canOpenOrder ? (
+                        <Link href={`/orders/${record.order.id}`} className="text-xs hover:underline">{record.order.orderNumber}</Link>
+                      ) : (
+                        <span className="text-xs">{record.order.orderNumber}</span>
+                      )}
                     </TableCell>
                     <TableCell className="max-w-[150px] truncate text-xs">{record.customer?.name ?? '—'}</TableCell>
                     <TableCell className="text-right tabular">{units}</TableCell>

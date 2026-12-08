@@ -5,26 +5,30 @@ import { Money } from '@/components/shared/money';
 import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { PageHeader } from '@/components/shared/page-header';
-import { hasPermission, requirePermission } from '@/lib/auth/context';
-import { ExportButton } from '@/components/reports/export-button';
+import { hasPermission } from '@/lib/auth/context';
+import { ReportPageHeader, prepareReport } from '@/components/reports/report-shell';
 import { supplierPayables } from '@/modules/reports/report-service';
 
 export const metadata: Metadata = { title: 'Supplier payables' };
 export const dynamic = 'force-dynamic';
 
-export default async function PayablesPage() {
-  const session = await requirePermission('reports.view');
-  const report = await supplierPayables();
-  const canExport = hasPermission(session, 'reports.export');
+export default async function PayablesPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const params = await searchParams;
+  const range = await prepareReport(params);
+  const storeIds = range.storeId ? [range.storeId] : undefined;
+  const report = await supplierPayables({ storeIds, includeOpeningBalances: !storeIds });
+  const canOpenSupplier = hasPermission(range.session, 'suppliers.view') && range.session.canAccessAllStores && !range.storeId;
 
   return (
     <div className="space-y-4">
-      <PageHeader
+      <ReportPageHeader
         title="Supplier payables"
-        description="Outstanding balances including opening balances carried into the system."
+        description={storeIds ? 'Current purchase balances for the selected store. Unallocated supplier opening balances are excluded because they cannot be attributed to a store.' : 'Current outstanding supplier balances including opening balances carried into the system.'}
         breadcrumbs={[{ label: 'Reports', href: '/reports' }, { label: 'Payables' }]}
-        actions={canExport ? <ExportButton href="/api/export/payables" /> : undefined}
+        range={{ from: range.fromValue, to: range.toValue, storeId: range.storeId, stores: range.stores, canAccessAllStores: range.session.canAccessAllStores }}
+        exportHref="/api/export/payables"
+        canExport={hasPermission(range.session, 'reports.export')}
+        showDates={false}
       />
 
       <Card>
@@ -58,9 +62,13 @@ export default async function PayablesPage() {
               {report.rows.map((row) => (
                 <TableRow key={row.supplierId}>
                   <TableCell>
-                    <Link href={`/suppliers/${row.supplierId}`} className="text-sm font-medium text-primary hover:underline">
-                      {row.supplier}
-                    </Link>
+                    {canOpenSupplier ? (
+                      <Link href={`/suppliers/${row.supplierId}`} className="text-sm font-medium text-primary hover:underline">
+                        {row.supplier}
+                      </Link>
+                    ) : (
+                      <span className="text-sm font-medium">{row.supplier}</span>
+                    )}
                   </TableCell>
                   <TableCell className="text-xs tabular">{row.phone ?? '—'}</TableCell>
                   <TableCell className="text-right text-xs">

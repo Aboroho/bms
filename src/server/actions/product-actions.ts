@@ -4,10 +4,11 @@ import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { requirePermission } from '@/lib/auth/context';
 import { runAction, actionOk, type ActionResult } from '@/lib/http/action-result';
-import { createProduct, updateProduct, archiveProduct, upsertCategory, upsertBrand, productInputSchema, brandInputSchema } from '@/modules/products/product-service';
+import { createProduct, updateProduct, archiveProduct, upsertCategory, upsertBrand, createAttribute, productInputSchema, brandInputSchema } from '@/modules/products/product-service';
 import { uploadImage, registerExternalImage } from '@/modules/media/storage';
 import { prisma } from '@/lib/db/prisma';
 import { AppError } from '@/lib/errors/app-error';
+import { recordAudit } from '@/lib/utilities/audit';
 
 const optionalId = z.string().trim().min(1).optional().nullable();
 
@@ -125,6 +126,38 @@ export async function saveBrandAction(input: { id?: string; name: string }): Pro
     const brand = await upsertBrand(session, brandInputSchema.parse(input), input.id);
     revalidatePath('/products/brands');
     return actionOk({ id: brand.id }, input.id ? 'Brand updated.' : 'Brand created.');
+  });
+}
+
+export async function createAttributeAction(name: string): Promise<ActionResult<{ id: string }>> {
+  return runAction(async () => {
+    const session = await requirePermission('categories.manage');
+    const input = z.string().trim().min(1, 'Enter an attribute name').max(60).parse(name);
+    const attribute = await createAttribute(session, { name: input });
+    revalidatePath('/products/attributes');
+    revalidatePath('/catalog-settings');
+    return actionOk({ id: attribute.id }, `Attribute ${attribute.name} is available for product variants.`);
+  });
+}
+
+export async function setAttributeActiveAction(attributeId: string, isActive: boolean): Promise<ActionResult> {
+  return runAction(async () => {
+    const session = await requirePermission('categories.manage');
+    const updated = await prisma.$transaction(async (tx) => {
+      const attribute = await tx.attribute.findUnique({ where: { id: attributeId } });
+      if (!attribute) throw AppError.notFound('Attribute not found.');
+      const saved = await tx.attribute.update({ where: { id: attribute.id }, data: { isActive } });
+      await recordAudit(tx, session, {
+        action: isActive ? 'attribute.activate' : 'attribute.deactivate',
+        entityType: 'Attribute',
+        entityId: attribute.id,
+        summary: `${isActive ? 'Activated' : 'Deactivated'} attribute ${attribute.name}`,
+      });
+      return saved;
+    });
+    revalidatePath('/products/attributes');
+    revalidatePath('/catalog-settings');
+    return actionOk(undefined, `${updated.name} ${isActive ? 'activated' : 'deactivated'}.`);
   });
 }
 

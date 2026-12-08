@@ -40,7 +40,7 @@ export default async function LedgerPage({
         title="General ledger"
         description="Every line posted to one account, in date order, with the running balance opened from all prior activity."
         breadcrumbs={[{ label: 'Reports', href: '/reports' }, { label: 'Ledger' }]}
-        range={{ from: range.fromValue, to: range.toValue, storeId: range.storeId, stores: range.stores }}
+        range={{ from: range.fromValue, to: range.toValue, storeId: range.storeId, stores: range.stores, canAccessAllStores: range.session.canAccessAllStores }}
       />
 
       <Card>

@@ -59,6 +59,7 @@ export default async function ReturnDetailPage({ params }: { params: Promise<{ i
         actions={
           <>
             <StatusBadge status={record.status} />
+            {hasPermission(session, 'orders.view') ? <Button asChild variant="outline" size="sm"><Link href={`/orders/${record.order.id}`}>Order details</Link></Button> : null}
             <Button asChild variant="ghost" size="sm">
               <Link href="/returns">
                 <ArrowLeft className="size-4" /> Back

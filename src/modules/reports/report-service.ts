@@ -368,8 +368,8 @@ export async function inventoryValuation(range: { storeId?: string | null; asOf?
 }
 
 export async function storeProfitability(range: ReportRange) {
-  const { from, to } = normalise(range);
-  const stores = await prisma.store.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } });
+  const { from, to, storeId } = normalise(range);
+  const stores = await prisma.store.findMany({ where: { isActive: true, ...(storeId ? { id: storeId } : {}) }, orderBy: { name: 'asc' } });
 
   const results = [];
   for (const store of stores) {
@@ -389,6 +389,7 @@ export async function storeProfitability(range: ReportRange) {
 
 export async function expenseReport(range: ReportRange & { groupBy?: 'category' | 'month' }) {
   const { from, to, storeId } = normalise(range);
+  const groupBy = range.groupBy ?? 'category';
   const expenses = await prisma.expense.findMany({
     where: { expenseDate: { gte: from, lte: to }, ...(storeId ? { storeId } : {}) },
     include: { category: { select: { name: true, accountCode: true } }, store: { select: { name: true } } },
@@ -396,7 +397,7 @@ export async function expenseReport(range: ReportRange & { groupBy?: 'category' 
   });
   const grouped = new Map<string, { label: string; amount: Prisma.Decimal; count: number }>();
   for (const e of expenses) {
-    const label = e.category?.name ?? 'Uncategorised';
+    const label = groupBy === 'month' ? e.expenseDate.toISOString().slice(0, 7) : e.category?.name ?? 'Uncategorised';
     const row = grouped.get(label) ?? { label, amount: new Decimal(0), count: 0 };
     row.amount = row.amount.plus(e.amount);
     row.count += 1;
@@ -414,21 +415,169 @@ export async function expenseReport(range: ReportRange & { groupBy?: 'category' 
   };
 }
 
-export async function supplierPayables() {
+export async function purchaseReport(range: ReportRange) {
+  const { from, to, storeId } = normalise(range);
+  const where: Prisma.PurchaseWhereInput = {
+    orderDate: { gte: from, lte: to },
+    ...(storeId ? { storeId } : {}),
+  };
+  const committedWhere: Prisma.PurchaseWhereInput = { ...where, status: { notIn: ['DRAFT', 'CANCELLED'] } };
+  const [purchases, statusGroups, totals] = await Promise.all([
+    prisma.purchase.findMany({
+      where,
+      orderBy: [{ orderDate: 'desc' }, { reference: 'desc' }],
+      take: 250,
+      include: {
+        supplier: { select: { name: true } },
+        store: { select: { name: true, code: true } },
+        _count: { select: { items: true } },
+      },
+    }),
+    prisma.purchase.groupBy({ by: ['status'], where, _count: { _all: true } }),
+    prisma.purchase.aggregate({ where: committedWhere, _sum: { grandTotal: true, paidTotal: true }, _count: { _all: true } }),
+  ]);
+  const grandTotal = roundMoney(totals._sum.grandTotal ?? 0);
+  const paidTotal = roundMoney(totals._sum.paidTotal ?? 0);
+  return {
+    purchases,
+    statusCounts: statusGroups.map((group) => ({ status: group.status, count: group._count._all })),
+    totalCount: statusGroups.reduce((sum, group) => sum + group._count._all, 0),
+    committedCount: totals._count._all,
+    grandTotal,
+    paidTotal,
+    outstanding: roundMoney(grandTotal.minus(paidTotal)),
+    from,
+    to,
+  };
+}
+
+export async function courierPerformanceReport(range: ReportRange) {
+  const { from, to, storeId } = normalise(range);
+  const where: Prisma.CourierConsignmentWhereInput = {
+    createdAt: { gte: from, lte: to },
+    ...(storeId ? { order: { storeId } } : {}),
+  };
+  const [consignments, total, statusGroups] = await Promise.all([
+    prisma.courierConsignment.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: 250,
+      select: {
+        id: true,
+        provider: true,
+        state: true,
+        trackingCode: true,
+        consignmentId: true,
+        providerStatus: true,
+        submittedAt: true,
+        createdAt: true,
+        order: { select: { id: true, orderNumber: true, customerName: true, status: true, store: { select: { name: true, code: true } } } },
+      },
+    }),
+    prisma.courierConsignment.count({ where }),
+    prisma.courierConsignment.groupBy({ by: ['state'], where, _count: { _all: true } }),
+  ]);
+  return {
+    consignments,
+    total,
+    states: statusGroups.map((group) => ({ state: group.state, count: group._count._all })),
+    from,
+    to,
+  };
+}
+
+export async function paymentReport(range: ReportRange & { storeIds?: string[] }) {
+  const { from, to, storeId } = normalise(range);
+  const requestedStoreIds = storeId ? [storeId] : range.storeIds;
+  const scopedOrders = requestedStoreIds
+    ? await prisma.order.findMany({ where: { storeId: { in: requestedStoreIds } }, select: { id: true } })
+    : null;
+  const scopedOrderIds = scopedOrders ? new Set(scopedOrders.map((order) => order.id)) : null;
+  const scopedIds = scopedOrderIds ? Array.from(scopedOrderIds) : null;
+
+  if (scopedIds && scopedIds.length === 0) {
+    return {
+      rows: [],
+      total: 0,
+      scopedToStore: true,
+      totals: { gross: roundMoney(0), charges: roundMoney(0), net: roundMoney(0), unallocated: roundMoney(0) },
+      from,
+      to,
+    };
+  }
+
+  const where: Prisma.CourierPaymentWhereInput = {
+    providerDate: { gte: from, lte: to },
+    ...(scopedIds ? { orders: { some: { matchedOrderId: { in: scopedIds } } } } : {}),
+  };
+  const [payments, total] = await Promise.all([
+    prisma.courierPayment.findMany({
+      where,
+      orderBy: { providerDate: 'desc' },
+      take: 250,
+      include: {
+        orders: {
+          ...(scopedIds ? { where: { matchedOrderId: { in: scopedIds } } } : {}),
+          select: { matchedOrderId: true, collectedAmount: true, codCharge: true, deliveryCharge: true, otherDeduction: true, netAmount: true, matchStatus: true },
+        },
+      },
+    }),
+    prisma.courierPayment.count({ where }),
+  ]);
+  const rows = payments.map((payment) => {
+    const gross = scopedOrderIds ? payment.orders.reduce((sum, line) => sum.plus(line.collectedAmount), new Decimal(0)) : payment.grossAmount;
+    const codCharges = scopedOrderIds ? payment.orders.reduce((sum, line) => sum.plus(line.codCharge), new Decimal(0)) : payment.codChargeTotal;
+    const deliveryCharges = scopedOrderIds ? payment.orders.reduce((sum, line) => sum.plus(line.deliveryCharge), new Decimal(0)) : payment.deliveryChargeTotal;
+    const otherDeductions = scopedOrderIds ? payment.orders.reduce((sum, line) => sum.plus(line.otherDeduction), new Decimal(0)) : payment.otherDeduction;
+    const net = scopedOrderIds ? payment.orders.reduce((sum, line) => sum.plus(line.netAmount), new Decimal(0)) : payment.netAmount;
+    return {
+      id: payment.id,
+      provider: payment.provider,
+      providerPaymentId: payment.providerPaymentId,
+      providerDate: payment.providerDate,
+      status: payment.status,
+      gross: roundMoney(gross),
+      codCharges: roundMoney(codCharges),
+      deliveryCharges: roundMoney(deliveryCharges),
+      otherDeductions: roundMoney(otherDeductions),
+      net: roundMoney(net),
+      unallocated: scopedOrderIds ? roundMoney(0) : roundMoney(payment.unallocatedAmount),
+      lineCount: payment.orders.length,
+      matchedCount: payment.orders.filter((line) => line.matchedOrderId !== null).length,
+    };
+  });
+  const totals = rows.reduce((acc, row) => ({
+    gross: acc.gross.plus(row.gross),
+    charges: acc.charges.plus(row.codCharges).plus(row.deliveryCharges).plus(row.otherDeductions),
+    net: acc.net.plus(row.net),
+    unallocated: acc.unallocated.plus(row.unallocated),
+  }), { gross: new Decimal(0), charges: new Decimal(0), net: new Decimal(0), unallocated: new Decimal(0) });
+  return {
+    rows,
+    total,
+    scopedToStore: !!scopedOrderIds,
+    totals: { gross: roundMoney(totals.gross), charges: roundMoney(totals.charges), net: roundMoney(totals.net), unallocated: roundMoney(totals.unallocated) },
+    from,
+    to,
+  };
+}
+
+export async function supplierPayables(options: { storeIds?: string[]; includeOpeningBalances?: boolean } = {}) {
+  const purchaseScope = options.storeIds ? { storeId: { in: options.storeIds } } : {};
   const suppliers = await prisma.supplier.findMany({
-    where: { isActive: true },
+    where: options.storeIds ? { purchases: { some: purchaseScope } } : {},
     include: {
-      purchases: { select: { grandTotal: true, paidTotal: true, status: true } },
+      purchases: { where: purchaseScope, select: { grandTotal: true, paidTotal: true, status: true } },
     },
     orderBy: { name: 'asc' },
   });
   const rows = suppliers
     .map((s) => {
-      const billed = s.purchases
-        .filter((p) => p.status !== 'CANCELLED' && p.status !== 'DRAFT')
-        .reduce((a, p) => a.plus(p.grandTotal), new Decimal(0));
-      const paid = s.purchases.reduce((a, p) => a.plus(p.paidTotal), new Decimal(0));
+      const committed = s.purchases.filter((p) => p.status !== 'CANCELLED' && p.status !== 'DRAFT');
+      const billed = committed.reduce((a, p) => a.plus(p.grandTotal), new Decimal(0));
+      const paid = committed.reduce((a, p) => a.plus(p.paidTotal), new Decimal(0));
       const outstanding = roundMoney(billed.minus(paid));
+      const opening = options.includeOpeningBalances === false ? new Decimal(0) : roundMoney(s.openingBalance);
       return {
         supplierId: s.id,
         supplier: s.name,
@@ -436,8 +585,8 @@ export async function supplierPayables() {
         billed: roundMoney(billed),
         paid: roundMoney(paid),
         outstanding,
-        opening: roundMoney(s.openingBalance),
-        totalOutstanding: roundMoney(outstanding.plus(s.openingBalance)),
+        opening,
+        totalOutstanding: roundMoney(outstanding.plus(opening)),
       };
     })
     .filter((r) => !r.totalOutstanding.isZero())
@@ -448,10 +597,12 @@ export async function supplierPayables() {
   };
 }
 
-export async function courierReceivables() {
-  // orders whose COD has been collected by the courier but not yet settled
+export async function courierReceivables(range: ReportRange & { storeIds?: string[] }) {
+  const { from, to, storeId } = normalise(range);
+  const storeScope = storeId ? { storeId } : range.storeIds ? { storeId: { in: range.storeIds } } : {};
+  // Orders whose COD has been collected by the courier but not yet settled.
   const orders = await prisma.order.findMany({
-    where: { paymentStatus: 'COD_COLLECTED_UNSETTLED' },
+    where: { paymentStatus: 'COD_COLLECTED_UNSETTLED', deliveredAt: { gte: from, lte: to }, ...storeScope },
     select: {
       id: true,
       orderNumber: true,
@@ -472,38 +623,112 @@ export async function courierReceivables() {
     rows,
     grossTotal: roundMoney(rows.reduce((a, r) => a.plus(r.grandTotal), new Decimal(0))),
     expectedNet: roundMoney(rows.reduce((a, r) => a.plus(r.netExpected), new Decimal(0))),
+    from,
+    to,
   };
 }
 
-export async function codSettlementReport(range: ReportRange & { page?: number; pageSize?: number }) {
-  const { from, to } = normalise(range);
+export async function codSettlementReport(range: ReportRange & { page?: number; pageSize?: number; storeIds?: string[] }) {
+  const { from, to, storeId } = normalise(range);
   const page = range.page ?? 1;
   const pageSize = Math.min(range.pageSize ?? 50, 200);
-  const where = { providerDate: { gte: from, lte: to } };
+  const requestedStoreIds = storeId ? [storeId] : range.storeIds;
+  const scopedOrders = requestedStoreIds
+    ? await prisma.order.findMany({ where: { storeId: { in: requestedStoreIds } }, select: { id: true } })
+    : null;
+  const scopedOrderIds = scopedOrders ? scopedOrders.map((order) => order.id) : null;
+
+  if (scopedOrderIds && scopedOrderIds.length === 0) {
+    return {
+      payments: [],
+      total: 0,
+      page,
+      pageSize,
+      scopedToStore: true,
+      summary: { gross: roundMoney(0), charges: roundMoney(0), net: roundMoney(0), unallocated: roundMoney(0) },
+      from,
+      to,
+    };
+  }
+
+  const where: Prisma.CourierPaymentWhereInput = {
+    providerDate: { gte: from, lte: to },
+    ...(scopedOrderIds ? { orders: { some: { matchedOrderId: { in: scopedOrderIds } } } } : {}),
+  };
   const [payments, total] = await Promise.all([
     prisma.courierPayment.findMany({
       where,
-      include: { orders: { select: { matchedOrderId: true, collectedAmount: true, matchStatus: true } } },
+      select: {
+        id: true,
+        provider: true,
+        providerPaymentId: true,
+        providerDate: true,
+        status: true,
+        grossAmount: true,
+        codChargeTotal: true,
+        deliveryChargeTotal: true,
+        otherDeduction: true,
+        netAmount: true,
+        unallocatedAmount: true,
+        orders: {
+          ...(scopedOrderIds ? { where: { matchedOrderId: { in: scopedOrderIds } } } : {}),
+          select: {
+            id: true,
+            matchedOrderId: true,
+            collectedAmount: true,
+            codCharge: true,
+            deliveryCharge: true,
+            otherDeduction: true,
+            netAmount: true,
+            matchStatus: true,
+          },
+        },
+      },
       orderBy: { providerDate: 'desc' },
       skip: (page - 1) * pageSize,
       take: pageSize,
     }),
     prisma.courierPayment.count({ where }),
   ]);
-  const summary = payments.reduce(
-    (acc, p) => ({
-      gross: acc.gross.plus(p.grossAmount),
-      charges: acc.charges.plus(p.codChargeTotal).plus(p.deliveryChargeTotal).plus(p.otherDeduction),
-      net: acc.net.plus(p.netAmount),
-      unallocated: acc.unallocated.plus(p.unallocatedAmount),
+
+  const scopedPayments = payments.map((payment) => {
+    if (!scopedOrderIds) return payment;
+    const lineTotals = payment.orders.reduce(
+      (acc, line) => ({
+        gross: acc.gross.plus(line.collectedAmount),
+        codCharges: acc.codCharges.plus(line.codCharge),
+        deliveryCharges: acc.deliveryCharges.plus(line.deliveryCharge),
+        otherDeductions: acc.otherDeductions.plus(line.otherDeduction),
+        net: acc.net.plus(line.netAmount),
+      }),
+      { gross: new Decimal(0), codCharges: new Decimal(0), deliveryCharges: new Decimal(0), otherDeductions: new Decimal(0), net: new Decimal(0) },
+    );
+    return {
+      ...payment,
+      grossAmount: roundMoney(lineTotals.gross),
+      codChargeTotal: roundMoney(lineTotals.codCharges),
+      deliveryChargeTotal: roundMoney(lineTotals.deliveryCharges),
+      otherDeduction: roundMoney(lineTotals.otherDeductions),
+      netAmount: roundMoney(lineTotals.net),
+      // Batch-level unallocated money cannot be attributed to an individual store.
+      unallocatedAmount: roundMoney(0),
+    };
+  });
+  const summary = scopedPayments.reduce(
+    (acc, payment) => ({
+      gross: acc.gross.plus(payment.grossAmount),
+      charges: acc.charges.plus(payment.codChargeTotal).plus(payment.deliveryChargeTotal).plus(payment.otherDeduction),
+      net: acc.net.plus(payment.netAmount),
+      unallocated: acc.unallocated.plus(payment.unallocatedAmount),
     }),
     { gross: new Decimal(0), charges: new Decimal(0), net: new Decimal(0), unallocated: new Decimal(0) },
   );
   return {
-    payments,
+    payments: scopedPayments,
     total,
     page,
     pageSize,
+    scopedToStore: !!scopedOrderIds,
     summary: {
       gross: roundMoney(summary.gross),
       charges: roundMoney(summary.charges),
